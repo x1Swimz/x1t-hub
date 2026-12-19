@@ -1,0 +1,18 @@
+[package]
+name = "x1t-smooth"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = ["native-ort"]
+native-ort = ["x1t-blur/native-ort"]
+
+[dependencies]
+x1t-blur = { path = "../x1t-blur", default-features = false }
+x1t-fps = { path = "../x1t-fps" }
+x1t-core = { path = "../x1t-core" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true

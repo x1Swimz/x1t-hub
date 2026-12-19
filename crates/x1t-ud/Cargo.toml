@@ -1,0 +1,28 @@
+[package]
+name = "x1t-ud"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+x1t-core = { path = "../x1t-core" }
+anyhow = "1"
+axum.workspace = true
+bytes = "1"
+chrono.workspace = true
+futures-util.workspace = true
+http = "1"
+percent-encoding = "2"
+regex.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"
+subtle = "2"
+thiserror.workspace = true
+tokio.workspace = true
+tokio-stream.workspace = true
+tower-http.workspace = true
+tracing.workspace = true
+url = "2"
+uuid.workspace = true

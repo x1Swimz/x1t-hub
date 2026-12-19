@@ -1,0 +1,44 @@
+{
+  "collapse-filter": true,
+  "search": "file:update OR path:docs/obsidian-graph",
+  "showTags": false,
+  "showAttachments": false,
+  "hideUnresolved": false,
+  "showOrphans": true,
+  "collapse-color-groups": true,
+  "colorGroups": [
+    {
+      "query": "tag:#type/hub",
+      "color": {
+        "a": 1,
+        "rgb": 15022159
+      }
+    },
+    {
+      "query": "tag:#type/update",
+      "color": {
+        "a": 1,
+        "rgb": 16096779
+      }
+    },
+    {
+      "query": "tag:#type/module",
+      "color": {
+        "a": 1,
+        "rgb": 3718648
+      }
+    }
+  ],
+  "collapse-display": true,
+  "showArrow": true,
+  "textFadeMultiplier": 0,
+  "nodeSizeMultiplier": 1,
+  "lineSizeMultiplier": 1,
+  "collapse-forces": true,
+  "centerStrength": 0.518713248970312,
+  "repelStrength": 10,
+  "linkStrength": 1,
+  "linkDistance": 250,
+  "scale": 1.4019828977760906,
+  "close": false
+}

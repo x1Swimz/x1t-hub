@@ -1,0 +1,49 @@
+node_modules/
+.next/
+out/
+sidecars/
+engine/.venv/
+engine/build/
+engine/dist/
+engine/__pycache__/
+engine/.pytest_cache/
+src-tauri/target/
+src-tauri/gen/
+
+.omp/
+tsconfig.tsbuildinfo
+
+release/
+.superdesign/
+
+target/
+benchmarks/fixtures/
+benchmarks/tmp/
+*.msi
+*-setup.exe
+graphify-out/
+src-tauri/.next/
+**/__pycache__/
+*.apk
+
+# Obsidian: ignore personal workspace state, keep shared graph & ignore config
+.obsidian/*
+!.obsidian/graph.json
+!.obsidian/app.json
+
+# Local media/brand assets (not part of the app)
+brandkit/
+preset-comparison-video/
+
+# Secrets, keys, updater signatures & local models
+.env
+.env.*
+*.key
+*.pem
+*.pfx
+*.p12
+*.sig
+*.onnx
+
+# Local Cargo build override
+.cargo/

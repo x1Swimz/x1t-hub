@@ -1,0 +1,171 @@
+name: Release (Windows x64)
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows-nsis:
+    name: Build Windows x64 NSIS Installer
+    runs-on: windows-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust builds
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            src-tauri -> src-tauri/target
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Stage external runtime sidecars
+        shell: powershell
+        env:
+          OVERLAY_SIDECAR_URL: ${{ vars.OVERLAY_SIDECAR_URL }}
+          PRESENTMON_URL: ${{ vars.PRESENTMON_URL }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path "sidecars/bin", "sidecars/overlay/bin" | Out-Null
+
+          if (-not (Test-Path "sidecars/bin/ffmpeg.exe") -or -not (Test-Path "sidecars/bin/ffprobe.exe")) {
+            if (-not (Get-Command ffprobe -ErrorAction SilentlyContinue)) {
+              choco install ffmpeg --no-progress -y
+              $env:PATH = [System.Environment]::GetEnvironmentVariable("PATH", "Machine") + ";" + [System.Environment]::GetEnvironmentVariable("PATH", "User")
+            }
+            $ff = (Get-Command ffmpeg -ErrorAction Stop).Source
+            $fp = (Get-Command ffprobe -ErrorAction Stop).Source
+            Copy-Item -LiteralPath $ff -Destination "sidecars/bin/ffmpeg.exe" -Force
+            Copy-Item -LiteralPath $fp -Destination "sidecars/bin/ffprobe.exe" -Force
+          }
+
+          if (-not (Test-Path "sidecars/overlay/x1t-overlay.exe") -and $env:OVERLAY_SIDECAR_URL) {
+            Invoke-WebRequest -Uri $env:OVERLAY_SIDECAR_URL -OutFile "sidecars/overlay/x1t-overlay.exe"
+          }
+          if (-not (Test-Path "sidecars/overlay/bin/presentmon.exe") -and $env:PRESENTMON_URL) {
+            Invoke-WebRequest -Uri $env:PRESENTMON_URL -OutFile "sidecars/overlay/bin/presentmon.exe"
+          }
+
+      - name: Verify required runtime sidecars exist
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $required = @(
+            "sidecars/bin/ffmpeg.exe",
+            "sidecars/bin/ffprobe.exe",
+            "sidecars/overlay/x1t-overlay.exe",
+            "sidecars/overlay/bin/presentmon.exe"
+          )
+          $missing = $required | Where-Object { -not (Test-Path -LiteralPath $_) }
+          if ($missing) {
+            Write-Error ("Missing required runtime sidecar(s): " + ($missing -join ", ") + ". Set OVERLAY_SIDECAR_URL and PRESENTMON_URL repository variables or pre-stage sidecars/.")
+            exit 1
+          }
+          Get-Item $required | Select-Object FullName, Length
+
+      # TODO (Phase 2 - Authenticode Signing):
+      # Sign `src-tauri/target/release/x1t-hub.exe` and the NSIS setup `.exe`
+      # with Windows Authenticode (`signtool.exe` / Azure Trusted Signing) before checksums.
+      - name: Build Tauri Windows x64 NSIS installer
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: npm run tauri build
+
+      - name: Generate SHA256SUMS.txt
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $nsisDir = "src-tauri/target/release/bundle/nsis"
+          $installers = Get-ChildItem -LiteralPath $nsisDir -Filter "*.exe" -File
+          if (-not $installers) {
+            throw "No NSIS installer .exe found under $nsisDir"
+          }
+          $lines = foreach ($f in $installers) {
+            $h = (Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$h  $($f.Name)"
+          }
+          [System.IO.File]::WriteAllLines((Join-Path $nsisDir "SHA256SUMS.txt"), $lines, [System.Text.UTF8Encoding]::new($false))
+          Get-Content (Join-Path $nsisDir "SHA256SUMS.txt")
+
+      - name: Generate updater latest.json
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $nsisDir = "src-tauri/target/release/bundle/nsis"
+          $sig = Get-ChildItem -LiteralPath $nsisDir -Filter "*.exe.sig" -File | Select-Object -First 1
+          if (-not $sig) {
+            Write-Host "No .exe.sig artifact generated (TAURI_SIGNING_PRIVATE_KEY unset); skipping latest.json."
+            exit 0
+          }
+          $exeName = $sig.Name -replace '\.sig$', ''
+          $exePath = Join-Path $nsisDir $exeName
+          if (-not (Test-Path -LiteralPath $exePath)) {
+            throw "Missing installer matching signature: $exePath"
+          }
+          $conf = Get-Content -LiteralPath "src-tauri/tauri.conf.json" -Raw | ConvertFrom-Json
+          $version = $conf.version
+          $signature = (Get-Content -LiteralPath $sig.FullName -Raw).Trim()
+          $encodedName = [System.Uri]::EscapeDataString($exeName)
+          $repo = "${{ github.repository }}"
+          $refName = "${{ github.ref_name }}"
+          $url = if ("${{ github.ref }}".StartsWith("refs/tags/")) {
+            "https://github.com/$repo/releases/download/$refName/$encodedName"
+          } else {
+            "https://github.com/$repo/releases/latest/download/$encodedName"
+          }
+          $manifest = [ordered]@{
+            version = $version
+            notes = "X1T Hub v$version"
+            pub_date = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+            platforms = [ordered]@{
+              "windows-x86_64" = [ordered]@{
+                signature = $signature
+                url = $url
+              }
+            }
+          } | ConvertTo-Json -Depth 5
+          [System.IO.File]::WriteAllText((Join-Path $nsisDir "latest.json"), $manifest, [System.Text.UTF8Encoding]::new($false))
+          Get-Content (Join-Path $nsisDir "latest.json")
+
+      - name: Upload NSIS installer artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: x1t-hub-windows-x64-nsis
+          path: |
+            src-tauri/target/release/bundle/nsis/*.exe
+            src-tauri/target/release/bundle/nsis/*.exe.sig
+            src-tauri/target/release/bundle/nsis/latest.json
+            src-tauri/target/release/bundle/nsis/SHA256SUMS.txt
+          if-no-files-found: error
+
+      - name: Create draft GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          generate_release_notes: true
+          files: |
+            src-tauri/target/release/bundle/nsis/*.exe
+            src-tauri/target/release/bundle/nsis/*.exe.sig
+            src-tauri/target/release/bundle/nsis/latest.json
+            src-tauri/target/release/bundle/nsis/SHA256SUMS.txt

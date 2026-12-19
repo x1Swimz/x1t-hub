@@ -1,0 +1,9 @@
+{
+  "userIgnoreFilters": [
+    "node_modules/",
+    "target/",
+    ".next/",
+    ".git/",
+    "src-tauri/target/"
+  ]
+}

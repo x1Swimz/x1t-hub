@@ -1,0 +1,21 @@
+---
+tags: [type/module, layer/backend]
+---
+
+# x1t-core
+
+Shared core types, `FpsSettings` persistence, history records, and error definitions (`crates/x1t-core`).
+
+## Responsibilities
+
+- Defines `PatchRequest`, `VideoInfo`, valid strategies/profiles, and `FpsSettings` defaults/migrations.
+- Provides shared process helpers (Windows Job Objects) and history storage across workspace crates.
+
+## Dependencies & Connections
+
+- Used by [[x1t-fps]], [[x1t-cli]], [[x1t-blur]], and [[x1t-smooth]].
+- Supplies `FpsSettings` defaults mirrored in [[FpsTab]].
+
+## Changelog
+
+- [[2026-12-19-zilem-quality-x264-preset]] — Set `auto_normalize_audio: false` in `FpsSettings::default()` so all Smart Pre-flight & Remediation defaults start off.

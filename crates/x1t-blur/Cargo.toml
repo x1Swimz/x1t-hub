@@ -1,0 +1,23 @@
+[package]
+name = "x1t-blur"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = ["native-ort"]
+native-ort = ["dep:ort", "dep:reqwest", "dep:futures-util", "dep:tokio", "dep:sha2", "dep:zip"]
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+rayon.workspace = true
+half.workspace = true
+ort = { workspace = true, optional = true }
+reqwest = { workspace = true, optional = true }
+futures-util = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true }
+sha2 = { workspace = true, optional = true }
+zip = { workspace = true, optional = true }

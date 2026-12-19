@@ -1,0 +1,54 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/x1t-core",
+    "crates/x1t-fps",
+    "crates/x1t-checker",
+    "crates/x1t-ud",
+    "crates/x1t-cli",
+    "crates/x1t-blur",
+    "crates/x1t-smooth",
+]
+exclude = ["src-tauri"]
+
+[workspace.package]
+version = "1.8.5"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "fs", "io-util", "sync", "time", "signal"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+clap = { version = "4", features = ["derive"] }
+thiserror = "2"
+anyhow = "1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream", "cookies", "gzip", "brotli", "deflate"] }
+axum = { version = "0.8", features = ["macros"] }
+tower-http = { version = "0.6", features = ["cors", "trace"] }
+chrono = { version = "0.4", features = ["serde", "clock"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+regex = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+futures-util = "0.3"
+tokio-stream = { version = "0.1", features = ["sync"] }
+async-trait = "0.1"
+criterion = { version = "0.5", features = ["html_reports"] }
+ort = { version = "2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "half", "directml", "tensorrt", "cuda", "openvino", "api-17"] }
+rayon = "1"
+half = "2"
+sha2 = "0.10"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = true
