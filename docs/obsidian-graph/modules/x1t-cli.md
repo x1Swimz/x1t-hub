@@ -17,4 +17,6 @@ Command-line interface (`crates/x1t-cli`) wrapping `x1t-fps`, `x1t-core`, and ba
 
 ## Changelog
 
+- [[2026-12-19-zilem-haze-direct-primary]] — Added `"zilem"` and `"x1t-haze"` to `is_staging_strategy` to match their `direct: true` container-only mode.
+- [[2026-12-19-x1t-haze-2stage-x264-crf9]] — Removed `x1t-haze` from `is_staging_strategy` now that `x1t-haze` runs a 2-stage FFmpeg encode.
 - [[2026-12-19-zilem-quality-x264-preset]] — Updated `is_staging_strategy` to match `zilem-mobile`/`zilem-v3` (excluding re-encoding `zilem` strategy from staging).

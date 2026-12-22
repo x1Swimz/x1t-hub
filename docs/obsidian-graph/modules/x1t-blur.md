@@ -19,6 +19,7 @@ ONNX Runtime / DirectML inference and FFmpeg pipe I/O crate (`crates/x1t-blur`) 
 
 ## Changelog
 
+- [[2026-12-23-proptest-pool-vram-cache-and-cq-fix]] — Added 9 `proptest` invariants (`accumulator.rs` zero-frame/finite-gamma fixes, `weights.rs` pre-resample non-finite check), P1 bounded buffer pools in `pipeline.rs` (`WindowState` free pool `64 MiB`/`8`, `InterpCache` FIFO `256 MiB`/`32`, `-95.2%` to `-97.7%` alloc MiB, bit-exact), and P2 `SingleSlotCache<K, V>` (`max = 1`, Drop-Before-Create, completion-time `should_keep_cached` callback) in `blur_tools.rs`.
 - [[2026-12-18-phase2-ort-gpu-tensorrt-fp16]] — Added on-demand `ort-gpu` CUDA 12 / cuDNN 9 / TensorRT 10 pack downloader, `SetDllDirectoryW` DLL registration, `TensorRT -> CUDA -> DirectML -> CPU` discovery, TRT engine/timing cache + warmup, and unit tests.
 - [[2026-12-18-round1-clippy-and-smooth-tab-memo]] — Cleared all 7 Clippy warnings in `pipeline.rs`, `rife.rs`, `weights.rs`, and `examples/blur_bench.rs` (`0` workspace warnings).
 - [[2026-12-17-smooth-frame-phase1-opt-and-vram-guard]] — Added `rayon` + LUT `RGB24 <-> NCHW` conversion, `NchwPairCache<T>`, ORT arena shrinkage, and `Drop` process cleanup on `FfmpegPipeSource`/`FfmpegPipeSink`.

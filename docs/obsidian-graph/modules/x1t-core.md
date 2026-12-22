@@ -18,4 +18,5 @@ Shared core types, `FpsSettings` persistence, history records, and error definit
 
 ## Changelog
 
+- [[2026-12-19-x1t-haze-2stage-x264-crf9]] — Added `#[serde(default)] pub color_range: Option<String>` to `VideoInfo` for automatic `pc -> tv` color range handling.
 - [[2026-12-19-zilem-quality-x264-preset]] — Set `auto_normalize_audio: false` in `FpsSettings::default()` so all Smart Pre-flight & Remediation defaults start off.
