@@ -1,4 +1,3 @@
-use crate::credits::{self, CreditService};
 use crate::ud::{self, CREATE_NO_WINDOW};
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -632,24 +631,6 @@ impl WatcherManager {
                                 continue;
                             }
                         };
-                        let credits = app_handle.state::<CreditService>().inner().clone();
-                        let (reservation, _) = match credits
-                            .reserve(credits::WATCH_PATCH_COST, "watch folder patch")
-                        {
-                            Ok(value) => value,
-                            Err(err) => {
-                                let message = if err == credits::NO_CREDITS {
-                                    "Out of credits".to_string()
-                                } else {
-                                    err
-                                };
-                                let _ = app_handle.emit(
-                                    "fps://watch-event",
-                                    json!({ "kind": "error", "path": src_str, "error": message }),
-                                );
-                                continue;
-                            }
-                        };
                         let _ = app_handle.emit(
                             "fps://watch-event",
                             json!({ "kind": "patching", "path": src_str }),
@@ -682,7 +663,6 @@ impl WatcherManager {
                                         );
                                     }
                                 } else {
-                                    credits.refund(&reservation);
                                     let err = res
                                         .get("files")
                                         .and_then(Value::as_array)
@@ -698,7 +678,6 @@ impl WatcherManager {
                                 }
                             }
                             Err(err) => {
-                                credits.refund(&reservation);
                                 let _ = app_handle.emit(
                                     "fps://watch-event",
                                     json!({ "kind": "error", "path": src_str, "error": err }),

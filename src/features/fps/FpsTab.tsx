@@ -1,7 +1,6 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import dynamic from "next/dynamic";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -27,14 +26,6 @@ import { recordFpsPatchRun } from "@/features/hub/feedbackLoop";
 import { useHandoff } from "@/features/hub/handoff";
 import { getTauri, invoke, listen } from "@/lib/tauri";
 import type { Lang } from "@/lib/theme";
-import { CreditBadge } from "./credits/CreditBadge";
-import { useCredits } from "./credits/useCredits";
-import type { CreditStatus } from "./credits/types";
-
-const TopUpModal = dynamic(
-  () => import("./credits/TopUpModal").then((m) => m.TopUpModal),
-  { ssr: false }
-);
 
 type StrategyId =
   | "zilem-mobile"
@@ -97,7 +88,6 @@ interface QueueFile {
 interface FpsPatchResponse {
   ok: boolean;
   files?: Array<{ input: string; ok: boolean; output: string | null; error: string | null }>;
-  credits?: CreditStatus;
 }
 
 interface HistoryRecord {
@@ -244,7 +234,6 @@ const COPY = {
     rolledBack: "Rolled back",
     syncStudio: "Save defaults to Studio",
     synced: "Saved to FPS Patcher Studio config.",
-    noCredits: "Out of credits. Top up to keep patching.",
   },
   th: {
     title: "FPS Patcher Studio",
@@ -311,7 +300,6 @@ const COPY = {
     rolledBack: "ย้อนกลับแล้ว",
     syncStudio: "บันทึกเป็นค่าเริ่มต้นของ Studio",
     synced: "บันทึกการตั้งค่าลง FPS Patcher Studio แล้ว",
-    noCredits: "เครดิตหมด กรุณาเติมเครดิตเพื่อแพตช์ต่อ",
   },
 } as const;
 
@@ -349,11 +337,9 @@ export function FpsTab({ lang, active = true }: { lang: Lang; active?: boolean }
   const [showHistory, setShowHistory] = useState(false);
   const [history, setHistory] = useState<HistoryRecord[]>([]);
   const [notice, setNotice] = useState<string | null>(null);
-  const [topUpOpen, setTopUpOpen] = useState(false);
   const [openPreflight, setOpenPreflight] = useState(false);
   const [openOutput, setOpenOutput] = useState(false);
   const [openAutomation, setOpenAutomation] = useState(false);
-  const credits = useCredits(active);
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; item: QueueFile } | null>(null);
   const profileRef = useRef<PlatformProfileId>(profile);
   profileRef.current = profile;
@@ -749,13 +735,6 @@ export function FpsTab({ lang, active = true }: { lang: Lang; active?: boolean }
 
   async function patchList(targets: QueueFile[]) {
     if (running || targets.length === 0) return;
-    const balance =
-      (credits.status?.daily_remaining ?? 0) + (credits.status?.purchased_credits ?? 0);
-    if (credits.status && balance < 1) {
-      setNotice(t.noCredits);
-      setTopUpOpen(true);
-      return;
-    }
     setRunning(true);
     setNotice(null);
     if (capBitrate) {
@@ -792,7 +771,6 @@ export function FpsTab({ lang, active = true }: { lang: Lang; active?: boolean }
             scrubMetadata,
           },
         });
-        if (res.credits) credits.applyStatus(res.credits);
         const entry = res.files?.[0];
         if (entry?.ok) {
           recordFpsPatchRun({
@@ -820,16 +798,6 @@ export function FpsTab({ lang, active = true }: { lang: Lang; active?: boolean }
         );
       } catch (err) {
         const msg = typeof err === "string" ? err : String(err);
-        if (msg === "NO_CREDITS") {
-          setItems((prev) =>
-            prev.map((it) =>
-              it.path === target.path ? { ...it, status: "queued", error: null } : it
-            )
-          );
-          setNotice(t.noCredits);
-          setTopUpOpen(true);
-          break;
-        }
         setItems((prev) =>
           prev.map((it) =>
             it.path === target.path ? { ...it, status: "error", error: msg } : it
@@ -911,7 +879,6 @@ export function FpsTab({ lang, active = true }: { lang: Lang; active?: boolean }
             <Upload className="h-3.5 w-3.5" />
             {t.tiktokStudio}
           </button>
-          <CreditBadge credits={credits} active={active} onOpen={() => setTopUpOpen(true)} lang={lang} />
           <button
             type="button"
             onClick={loadHistoryList}
@@ -1644,12 +1611,6 @@ export function FpsTab({ lang, active = true }: { lang: Lang; active?: boolean }
           </button>
         </div>
       )}
-      <TopUpModal
-        open={topUpOpen}
-        onClose={() => setTopUpOpen(false)}
-        credits={credits}
-        lang={lang}
-      />
     </div>
   );
 }

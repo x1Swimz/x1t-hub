@@ -1,7 +1,6 @@
 pub mod batch_queue;
 pub mod blur_tools;
 pub mod commands;
-pub mod credits;
 pub mod fps_tools;
 pub mod overlay_profiles;
 pub mod platform;
@@ -71,7 +70,6 @@ pub fn run() {
             queue_mgr.cleanup_startup_orphans();
             app.manage(queue_mgr);
             app.manage(workflow::WorkflowWatcherManager::default());
-            app.manage(credits::CreditService::load(app.handle()));
             let handle = app.handle().clone();
             std::thread::spawn(move || {
                 let _ = ud::start_backend(&handle, &handle.state::<AppState>());
@@ -122,9 +120,6 @@ pub fn run() {
             commands::fps_undo,
             commands::fps_get_settings,
             commands::fps_set_settings,
-            commands::fps_credit_status,
-            commands::fps_credit_packages,
-            commands::fps_credit_redeem,
             commands::check_app_update,
             commands::open_update_page,
             updates::check_for_update,

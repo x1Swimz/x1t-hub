@@ -1,6 +1,5 @@
 use crate::batch_queue::{self, BatchJob, BatchQueueManager, GpuStats};
 use crate::blur_tools::{self, BlurJobManager, BlurSettings};
-use crate::credits::{self, CreditService};
 use crate::fps_tools::{self, shell_path, PatchCliSpec, WatcherManager};
 use crate::smooth_tools;
 use crate::subtitles::{self, WhisperRuntimeStatus};
@@ -184,32 +183,17 @@ pub async fn fps_patch(
         &settings,
     )?;
 
-    let credits = app.state::<CreditService>().inner().clone();
-    let (reservation, _) = credits.reserve(credits::MANUAL_PATCH_COST, "manual patch")?;
-
     let joined = tauri::async_runtime::spawn_blocking(move || {
         fps_tools::run_patch_in_process(Some(&app), &req, &settings)
     })
     .await;
-    let mut res = match joined {
+    let res = match joined {
         Ok(Ok(value)) => value,
-        Ok(Err(err)) => {
-            credits.refund(&reservation);
-            return Err(err);
-        }
-        Err(err) => {
-            credits.refund(&reservation);
-            return Err(err.to_string());
-        }
+        Ok(Err(err)) => return Err(err),
+        Err(err) => return Err(err.to_string()),
     };
-    if !credits::patch_succeeded(&res) {
-        credits.refund(&reservation);
-    }
     if let Some(out) = fps_tools::extract_patch_output(&res) {
         watcher.record_output(&out);
-    }
-    if let Value::Object(map) = &mut res {
-        map.insert("credits".into(), credits.status());
     }
     Ok(res)
 }
@@ -533,21 +517,6 @@ pub fn drag_file_out(window: tauri::Window, path: String) -> Result<(), String> 
         drag::Options::default(),
     )
     .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-pub fn fps_credit_status(credits: State<'_, CreditService>) -> Value {
-    credits.status()
-}
-
-#[tauri::command]
-pub fn fps_credit_packages() -> Value {
-    credits::packages()
-}
-
-#[tauri::command]
-pub fn fps_credit_redeem(credits: State<'_, CreditService>, code: String) -> Result<Value, String> {
-    credits.redeem(&code)
 }
 
 #[tauri::command]
