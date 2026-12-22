@@ -538,10 +538,7 @@ pub async fn read_clipboard_text() -> Result<String, String> {
 
 #[tauri::command]
 pub fn open_update_page(app: AppHandle, url: String) -> Result<(), String> {
-    let allowed = url.starts_with("https://codeberg.org/x1Swimzft/x1t-hub/")
-        || url.starts_with("https://codeberg.org/patsk2550/x1t-hub/")
-        || url.starts_with("https://github.com/x1Swimzft/x1t-hub/")
-        || url.starts_with("https://github.com/x1Swimz/x1t-hub/");
+    let allowed = url.starts_with("https://github.com/x1Swimz/x1t-hub/");
     if !allowed {
         return Err("unsupported update URL".into());
     }

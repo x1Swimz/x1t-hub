@@ -1,7 +1,7 @@
 use crate::settings::ScaleVariant;
 
 /// Upstream ONNX RIFE model artifact descriptor.
-/// All URLs are centralized here so mirrors (Hugging Face / Codeberg) can be swapped in one place.
+/// All URLs are centralized here so mirrors (Hugging Face / GitHub) can be swapped in one place.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelManifestEntry {
     pub variant: &'static str,

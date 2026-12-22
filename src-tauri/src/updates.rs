@@ -3,8 +3,8 @@ use serde_json::{json, Value};
 use std::time::Duration;
 use tauri::Emitter;
 
-const RELEASES_API: &str = "https://codeberg.org/api/v1/repos/x1Swimzft/x1t-hub/releases/latest";
-const RELEASES_PAGE: &str = "https://codeberg.org/x1Swimzft/x1t-hub/releases";
+const RELEASES_API: &str = "https://api.github.com/repos/x1Swimz/x1t-hub/releases/latest";
+const RELEASES_PAGE: &str = "https://github.com/x1Swimz/x1t-hub/releases";
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct UpdateCheckResult {
@@ -72,7 +72,7 @@ pub fn unconfigured_status(current: &str, fallback_release: Option<&Value>) -> U
             published_at: String::new(),
             fallback_url: url,
             message: Some(
-                "In-app auto-updater pubkey is not configured; download manually from Codeberg Releases."
+                "In-app auto-updater pubkey is not configured; download manually from GitHub Releases."
                     .into(),
             ),
         };
@@ -290,7 +290,7 @@ mod tests {
         let release = json!({
             "tag_name": "v1.2.0",
             "name": "X1T Hub v1.2.0",
-            "html_url": "https://codeberg.org/x1Swimzft/x1t-hub/releases/tag/v1.2.0"
+            "html_url": "https://github.com/x1Swimz/x1t-hub/releases/tag/v1.2.0"
         });
         let info = update_info(&release, "1.0.0");
         assert_eq!(info["available"], true);
@@ -298,7 +298,7 @@ mod tests {
         assert_eq!(info["current_version"], "1.0.0");
         assert_eq!(
             info["url"],
-            "https://codeberg.org/x1Swimzft/x1t-hub/releases/tag/v1.2.0"
+            "https://github.com/x1Swimz/x1t-hub/releases/tag/v1.2.0"
         );
 
         let same = update_info(&json!({ "tag_name": "v1.0.0" }), "1.0.0");
@@ -331,7 +331,7 @@ mod tests {
                 "available": true,
                 "latest_version": "1.3.0",
                 "name": "v1.3.0",
-                "url": "https://codeberg.org/x1Swimzft/x1t-hub/releases/tag/v1.3.0"
+                "url": "https://github.com/x1Swimz/x1t-hub/releases/tag/v1.3.0"
             })),
         );
         assert!(with_rel.available);
@@ -339,7 +339,7 @@ mod tests {
         assert_eq!(with_rel.latest_version, "1.3.0");
         assert_eq!(
             with_rel.fallback_url,
-            "https://codeberg.org/x1Swimzft/x1t-hub/releases/tag/v1.3.0"
+            "https://github.com/x1Swimz/x1t-hub/releases/tag/v1.3.0"
         );
 
         let err = error_status("1.2.0", "network timeout");
