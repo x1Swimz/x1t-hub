@@ -864,10 +864,15 @@ export function FpsTab({ lang, active = true }: { lang: Lang; active?: boolean }
   const autoSummary = watchActive ? t.watchActive : watchEnabled ? "On" : "Off";
 
   return (
-    <div className="mx-auto max-w-[1600px] space-y-5 p-4 sm:p-6 xl:px-8">
-      <header className="flex flex-wrap items-start justify-between gap-3 sm:items-end">
+    <div className="mx-auto max-w-[1600px] space-y-5 p-[var(--x1t-pad)]">
+      <header className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--border)] pb-4 sm:items-end">
         <div className="min-w-0">
-          <h1 className="text-xl font-semibold tracking-tight text-[var(--text)]">{t.title}</h1>
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="text-xl font-semibold tracking-tight text-[var(--text)]">{t.title}</h1>
+            <span className="rounded-[6px] border border-[var(--border)] bg-[var(--raised)] px-2 py-0.5 text-[11px] font-medium text-[var(--text2)]">
+              moov/mdat Patcher
+            </span>
+          </div>
           <p className="mt-1 text-sm text-[var(--muted)]">{t.sub}</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -907,7 +912,7 @@ export function FpsTab({ lang, active = true }: { lang: Lang; active?: boolean }
         </div>
       )}
 
-      <div className="grid gap-5 lg:grid-cols-[minmax(300px,360px)_minmax(0,1fr)] xl:grid-cols-[minmax(360px,420px)_minmax(0,1fr)] 2xl:grid-cols-[minmax(400px,460px)_minmax(0,1fr)] xl:gap-6">
+      <div className="x1t-cq-fps-grid">
         {/* Left Settings Rail */}
         <aside className="min-w-0 space-y-4">
           <section className="rounded-[14px] border border-[var(--border)] bg-[var(--surface)] p-4">
@@ -922,7 +927,7 @@ export function FpsTab({ lang, active = true }: { lang: Lang; active?: boolean }
                 {showAllStrategies ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
               </button>
             </div>
-            <div className="grid grid-cols-3 gap-2">
+            <div className="x1t-cq-fps-cards">
               {PRIMARY_STRATEGIES.map((s) => {
                 const active = strategy === s.id;
                 return (
@@ -931,14 +936,21 @@ export function FpsTab({ lang, active = true }: { lang: Lang; active?: boolean }
                     type="button"
                     disabled={running}
                     onClick={() => setStrategy(s.id)}
-                    className={`rounded-[10px] border p-2.5 text-left transition-[border-color,background-color,color,transform] duration-150 ease-[var(--ease-out)] ${
+                    className={`x1t-card-interactive x1t-press rounded-[12px] border p-3.5 text-left ${
                       active
-                        ? "border-[var(--accent-dim-border)] bg-[var(--accent-dim)] text-[var(--text)]"
-                        : "border-[var(--border)] bg-[var(--raised)] text-[var(--text2)] hover:border-[var(--muted)]"
+                        ? "border-[#E5384F]/55 bg-[rgba(229,56,79,0.14)] text-[var(--text)]"
+                        : "border-[var(--border)] bg-[var(--raised)] text-[var(--text2)] hover:border-[var(--border-strong)]"
                     }`}
                   >
-                    <div className="text-xs font-semibold">{s.label}</div>
-                    <div className="mt-0.5 text-[0.6875rem] leading-snug text-[var(--muted)]">
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                      <div className="text-xs font-semibold text-[var(--text)]">{s.label}</div>
+                      {active && (
+                        <span className="rounded-[5px] bg-[#C8283F] px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                          Selected
+                        </span>
+                      )}
+                    </div>
+                    <div className="mt-1 text-[0.6875rem] leading-snug text-[var(--muted)]">
                       {lang === "th" ? s.descTh : s.descEn}
                     </div>
                   </button>
@@ -1255,14 +1267,16 @@ export function FpsTab({ lang, active = true }: { lang: Lang; active?: boolean }
         <div className="min-w-0 space-y-4">
           <div
             onClick={onPickFiles}
-            className={`flex cursor-pointer flex-col items-center justify-center rounded-[14px] border border-dashed px-6 py-7 text-center transition-[border-color,background-color] duration-150 ease-[var(--ease-out)] ${
+            className={`x1t-card-interactive flex cursor-pointer flex-col items-center justify-center rounded-[14px] border border-dashed px-6 py-8 text-center ${
               dragOver
-                ? "border-[var(--accent-light)] bg-[var(--accent-dim)]/40"
-                : "border-[var(--border)] bg-[var(--surface)] hover:border-[var(--muted)]"
+                ? "border-[#E5384F] bg-[rgba(229,56,79,0.12)]"
+                : "border-[var(--border-strong)] bg-[var(--surface)] hover:border-[#E5384F]/50"
             }`}
           >
-            <FileVideo className="h-7 w-7 text-[var(--accent-light)]" />
-            <div className="mt-2 text-sm font-medium text-[var(--text)]">{t.dropTitle}</div>
+            <div className="flex h-11 w-11 items-center justify-center rounded-[11px] border border-[var(--border-strong)] bg-[var(--raised)] text-[#E5384F]">
+              <FileVideo className="h-5 w-5" />
+            </div>
+            <div className="mt-3 text-sm font-semibold text-[var(--text)]">{t.dropTitle}</div>
             <div className="mt-1 text-xs text-[var(--muted)]">{t.dropSub}</div>
             <button
               type="button"
@@ -1270,11 +1284,30 @@ export function FpsTab({ lang, active = true }: { lang: Lang; active?: boolean }
                 e.stopPropagation();
                 onPickFiles();
               }}
-              className="mt-3.5 inline-flex h-9 items-center gap-1.5 rounded-[10px] border border-[var(--border)] bg-[var(--raised)] px-3.5 text-xs font-semibold text-[var(--text)] transition-[border-color,background-color,color,transform] duration-150 ease-[var(--ease-out)] hover:border-[var(--muted)] active:scale-[0.98]"
+              className="x1t-press mt-4 inline-flex h-9 items-center gap-1.5 rounded-[10px] border border-[var(--border-strong)] bg-[var(--raised)] px-4 text-xs font-semibold text-[var(--text)] transition-colors hover:border-[#E5384F]/45"
             >
-              <Plus className="h-3.5 w-3.5" />
+              <Plus className="h-3.5 w-3.5 text-[#E5384F]" />
               {t.choose}
             </button>
+          </div>
+
+          <div className="x1t-cq-3 text-xs">
+            <div className="rounded-[10px] border border-[var(--border)] bg-[var(--surface)] px-3 py-2.5">
+              <div className="text-[11px] text-[var(--muted)]">{t.preset}</div>
+              <div className="mt-0.5 truncate font-semibold text-[var(--text)]">{strategy}</div>
+            </div>
+            <div className="rounded-[10px] border border-[var(--border)] bg-[var(--surface)] px-3 py-2.5">
+              <div className="text-[11px] text-[var(--muted)]">{t.fpsTiming}</div>
+              <div className="mt-0.5 truncate font-semibold tabular-nums text-[var(--text)]">
+                {fpsMode === "custom" ? `ts ${customTimescale}` : `${fpsMode} FPS`}
+              </div>
+            </div>
+            <div className="rounded-[10px] border border-[var(--border)] bg-[var(--surface)] px-3 py-2.5">
+              <div className="text-[11px] text-[var(--muted)]">Container mode</div>
+              <div className="mt-0.5 truncate font-semibold text-[var(--success)]">
+                {requiresH264 ? "H.264 required" : "Smart patch"}
+              </div>
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1303,7 +1336,7 @@ export function FpsTab({ lang, active = true }: { lang: Lang; active?: boolean }
               type="button"
               disabled={running || pendingTargets.length === 0}
               onClick={() => patchList(pendingTargets)}
-              className="prism-btn-primary inline-flex h-10 w-full items-center justify-center gap-2 rounded-[10px] bg-[var(--accent)] px-5 text-sm font-semibold text-white transition duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] hover:bg-[var(--accent-hover)] active:scale-[0.98] disabled:opacity-45 sm:w-auto"
+              className="prism-btn-primary x1t-cta x1t-press inline-flex h-10 w-full items-center justify-center gap-2 rounded-[10px] bg-[var(--accent)] px-5 text-sm font-semibold text-white transition-[background-color,transform] duration-150 ease-[var(--ease-out)] hover:bg-[var(--accent-hover)] disabled:opacity-45 sm:w-auto"
             >
               <Play className="h-4 w-4" />
               {running ? t.running : `${t.run}${pendingTargets.length > 0 ? ` (${pendingTargets.length})` : ""}`}

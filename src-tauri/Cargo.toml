@@ -1,6 +1,6 @@
 [package]
 name = "x1t-hub"
-version = "1.8.5"
+version = "2.0.0"
 description = "X1T Hub - Downloader, TikTok Checker, FPS Patcher, Overlay"
 edition = "2021"
 default-run = "x1t-hub"

@@ -980,8 +980,8 @@ export function BlurTab({ lang, active }: { lang: Lang; active: boolean }) {
     !availableBackends.includes("ov_gpu");
 
   return (
-    <div className="mx-auto flex max-w-[1440px] flex-col gap-5 p-5 md:p-6">
-      <header className="flex flex-wrap items-start justify-between gap-4">
+    <div className="mx-auto flex max-w-[1440px] flex-col gap-5 p-[var(--x1t-pad)]">
+      <header className="flex flex-wrap items-start justify-between gap-4 border-b border-[var(--border)] pb-4">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
             <span className="inline-flex h-8 w-8 items-center justify-center rounded-[10px] border border-[var(--accent-dim-border)] bg-[var(--accent-dim)] text-[var(--accent-light)]">
@@ -1165,7 +1165,7 @@ export function BlurTab({ lang, active }: { lang: Lang; active: boolean }) {
             </button>
           </div>
 
-          <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="x1t-cq-4">
             {(
               [
                 { id: "trt", label: t.installTrt, installed: availableBackends.includes("trt") },
@@ -1264,7 +1264,7 @@ export function BlurTab({ lang, active }: { lang: Lang; active: boolean }) {
           Loading settings…
         </div>
       ) : (
-        <div className="grid gap-5 lg:grid-cols-[minmax(330px,420px)_minmax(0,1fr)] xl:gap-6">
+        <div className="x1t-cq-blur-grid">
           {/* Left Settings Rail */}
           <aside className="min-w-0 space-y-4">
             {/* Quick Presets */}
@@ -2453,7 +2453,7 @@ export function BlurTab({ lang, active }: { lang: Lang; active: boolean }) {
                     type="button"
                     disabled={pendingCount === 0 || runtime?.active_engine === "unavailable"}
                     onClick={() => void onRenderQueue()}
-                    className="prism-btn-primary inline-flex h-9 items-center gap-1.5 rounded-[10px] bg-[var(--accent)] px-4 text-xs font-semibold text-white transition-colors hover:bg-[var(--accent-hover)] disabled:opacity-45"
+                    className="prism-btn-primary x1t-cta x1t-press inline-flex h-9 items-center gap-1.5 rounded-[10px] bg-[var(--accent)] px-4 text-xs font-semibold text-white transition-[background-color,transform] duration-150 ease-[var(--ease-out)] hover:bg-[var(--accent-hover)] disabled:opacity-45"
                   >
                     <Play className="h-3.5 w-3.5 fill-current" />
                     <span>

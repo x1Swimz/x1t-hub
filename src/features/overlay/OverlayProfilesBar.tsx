@@ -244,7 +244,7 @@ export function OverlayProfilesBar({
             disabled={disabled}
             onChange={(e) => void handleSwitch(e.target.value)}
             aria-label={t.profile}
-            className="h-8 min-w-[190px] rounded-[8px] border border-[var(--border)] bg-[var(--raised)] px-2.5 text-xs font-medium text-[var(--text)] focus:border-[var(--accent-light)] focus:outline-none disabled:opacity-50"
+            className="h-8 min-w-0 flex-1 rounded-[8px] border border-[var(--border)] bg-[var(--raised)] px-2.5 text-xs font-medium text-[var(--text)] focus:border-[var(--accent-light)] focus:outline-none disabled:opacity-50"
           >
             {profiles.map((p) => (
               <option key={p.id} value={p.id}>
@@ -318,7 +318,7 @@ export function OverlayProfilesBar({
             onChange={(e) => setNameInput(e.target.value)}
             placeholder={t.namePlaceholder}
             autoFocus
-            className="h-8 min-w-[200px] flex-1 rounded-[8px] border border-[var(--border)] bg-[var(--raised)] px-2.5 text-xs text-[var(--text)] placeholder:text-[var(--muted)] focus:border-[var(--accent-light)] focus:outline-none"
+            className="h-8 min-w-0 flex-1 rounded-[8px] border border-[var(--border)] bg-[var(--raised)] px-2.5 text-xs text-[var(--text)] placeholder:text-[var(--muted)] focus:border-[var(--accent-light)] focus:outline-none"
           />
           {formMode === "create" && (
             <select

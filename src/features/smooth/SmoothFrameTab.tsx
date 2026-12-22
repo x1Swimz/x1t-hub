@@ -637,18 +637,18 @@ function SmoothFrameTabInner({
     : null;
 
   return (
-    <div className="mx-auto flex max-w-[1040px] flex-col gap-4 p-5 text-[var(--text)]">
+    <div className="mx-auto flex max-w-[1180px] flex-col gap-5 p-[var(--x1t-pad)] text-[var(--text)]">
       {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2.5">
-          <div className="flex h-9 w-9 items-center justify-center rounded-[10px] border border-[var(--accent-dim-border)] bg-[var(--accent-dim)] text-[var(--accent-light)]">
-            <Sparkles className="h-4.5 w-4.5" />
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border)] pb-4">
+        <div className="flex items-center gap-3">
+          <div className="flex h-9 w-9 items-center justify-center rounded-[10px] border border-[var(--accent-dim-border)] bg-[var(--accent-dim)] text-[#E5384F]">
+            <Sparkles className="h-4 w-4" />
           </div>
           <div>
-            <h1 className="text-[15px] font-semibold tracking-tight">
+            <h1 className="text-xl font-semibold tracking-tight text-[var(--text)]">
               X1T Smooth Frame
             </h1>
-            <p className="text-[12px] text-[var(--muted)]">
+            <p className="text-xs text-[var(--muted)]">
               AI arbitrary-timestep RIFE frame interpolation for gameplay & slow motion
             </p>
           </div>
@@ -820,7 +820,7 @@ function SmoothFrameTabInner({
             </span>
           </div>
 
-          <div className="grid grid-cols-2 gap-2.5 text-[12px] tabular-nums sm:grid-cols-6">
+          <div className="x1t-cq-6 text-[12px] tabular-nums">
             <div className="rounded-[8px] border border-[var(--border)] bg-[var(--raised)] px-3 py-2">
               <div className="text-[10.5px] text-[var(--muted)]">Source FPS</div>
               <div className="font-semibold text-[var(--text)]">
@@ -880,9 +880,9 @@ function SmoothFrameTabInner({
       )}
 
       {/* Main Two-Column Controls */}
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+      <div className="x1t-cq-smooth-grid">
         {/* Left: Output Mode, Goal Input & Live Preview */}
-        <div className="flex flex-col gap-3.5 rounded-[12px] border border-[var(--border)] bg-[var(--surface)] p-4 lg:col-span-7">
+        <div className="x1t-cq-smooth-left flex min-w-0 flex-col gap-3.5 rounded-[12px] border border-[var(--border)] bg-[var(--surface)] p-4">
           {/* Output Mode Segmented Control */}
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-[12.5px] font-semibold">Output Mode</span>
@@ -955,7 +955,7 @@ function SmoothFrameTabInner({
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="x1t-cq-pair">
                 <div>
                   <label className="mb-1 block text-[11.5px] font-medium text-[var(--text2)]">
                     {settings.goal_mode === "multiplier"
@@ -1021,7 +1021,7 @@ function SmoothFrameTabInner({
           ) : (
             <>
               {/* Slow Motion: Multiplier + Playback FPS + Audio (Target FPS hidden) */}
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="x1t-cq-pair">
                 <div>
                   <label className="mb-1 block text-[11.5px] font-medium text-[var(--text2)]">
                     Slow-Mo Multiplier (1x – 16x)
@@ -1132,7 +1132,7 @@ function SmoothFrameTabInner({
               )}
             </div>
             {probe ? (
-              <div className="grid grid-cols-3 gap-2 text-[12.5px]">
+              <div className="x1t-cq-3 text-[12.5px]">
                 <div>
                   <div className="text-[11px] text-[var(--muted)]">Frame Rate</div>
                   <div className="font-semibold">
@@ -1194,7 +1194,7 @@ function SmoothFrameTabInner({
         </div>
 
         {/* Right: AI Quality, Model & Encode Settings */}
-        <div className="flex flex-col gap-3 rounded-[12px] border border-[var(--border)] bg-[var(--surface)] p-4 lg:col-span-5">
+        <div className="x1t-cq-smooth-right flex min-w-0 flex-col gap-3 rounded-[12px] border border-[var(--border)] bg-[var(--surface)] p-4">
           <div className="flex items-center gap-2 text-[12.5px] font-semibold">
             <SlidersHorizontal className="h-4 w-4 text-[var(--accent-light)]" />
             <span>Quality & Encoding</span>
@@ -1444,7 +1444,7 @@ function SmoothFrameTabInner({
                 type="button"
                 disabled={!canRender}
                 onClick={() => void handleRender()}
-                className="inline-flex items-center gap-1.5 rounded-[8px] bg-[var(--accent)] px-4 py-2 text-[12.5px] font-semibold text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-45"
+                className="x1t-cta x1t-press inline-flex items-center gap-1.5 rounded-[9px] bg-[var(--accent)] px-4 py-2 text-[12.5px] font-semibold text-white transition-[background-color,transform] duration-150 ease-[var(--ease-out)] hover:bg-[var(--accent-hover)] disabled:cursor-not-allowed disabled:opacity-45"
               >
                 <Play className="h-3.5 w-3.5" />
                 Interpolate Video
