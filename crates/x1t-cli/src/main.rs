@@ -545,7 +545,8 @@ fn run_fps_patch(args: PatchArgs, settings: &FpsSettings) -> Result<i32> {
     let overwrite = args.overwrite;
     let auto_rename = !overwrite;
 
-    let is_staging_strategy = active_strategy.name == "zilem-mobile"
+    let is_staging_strategy = active_strategy.name == "zilem"
+        || active_strategy.name == "zilem-mobile"
         || active_strategy.name == "zilem-v3"
         || active_strategy.name == "x1t-haze"
         || active_strategy.name == "tiktok-ts-remux";

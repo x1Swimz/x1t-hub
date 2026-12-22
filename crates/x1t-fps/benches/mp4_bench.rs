@@ -63,6 +63,7 @@ fn synthetic_video_info() -> VideoInfo {
         color_primaries: Some("bt709".into()),
         color_transfer: Some("bt709".into()),
         color_space: Some("bt709".into()),
+        color_range: Some("tv".into()),
         pix_fmt: Some("yuv420p".into()),
         file_size_bytes: Some(15_000_000),
     }

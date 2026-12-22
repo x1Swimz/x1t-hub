@@ -90,6 +90,8 @@ interface QueueFile {
   score?: { score: number; status: string; checks?: ScoreCheck[] };
   output?: string | null;
   error?: string | null;
+  progress?: number;
+  stage?: string;
 }
 
 interface FpsPatchResponse {
@@ -134,14 +136,14 @@ const PRIMARY_STRATEGIES: Array<{ id: StrategyId; label: string; descEn: string;
   {
     id: "x1t-haze",
     label: "X1T Haze",
-    descEn: "Faststart single-mdat container",
-    descTh: "คอนเทนเนอร์ Haze Faststart (ค่าเริ่มต้น)",
+    descEn: "Faststart container, clean audio tail (no re-encode)",
+    descTh: "คอนเทนเนอร์ faststart ไม่เข้ารหัสใหม่ (ค่าเริ่มต้น)",
   },
   {
-    id: "zilem-mobile",
+    id: "zilem",
     label: "X1T Zilem",
-    descEn: "Single-audio Zilem container",
-    descTh: "คอนเทนเนอร์ Zilem 1080p",
+    descEn: "Single-audio Zilem container (no re-encode)",
+    descTh: "คอนเทนเนอร์ Zilem ไม่เข้ารหัสใหม่",
   },
   {
     id: "x1t-bxd",
@@ -152,6 +154,7 @@ const PRIMARY_STRATEGIES: Array<{ id: StrategyId; label: string; descEn: string;
 ];
 
 const EXTRA_STRATEGIES: Array<{ id: StrategyId; label: string }> = [
+  { id: "zilem-mobile", label: "X1T Zilem Mobile (Tail Patch)" },
   { id: "zilem-v3", label: "X1T 1080p (Reference Zilem)" },
   { id: "tiktok-ts-remux", label: "X1T 720p (MPEG-TS copy)" },
   { id: "tiktok-ts-1080", label: "X1T 1080p Re-encode (MF TS)" },
@@ -356,7 +359,6 @@ export function FpsTab({ lang, active = true }: { lang: Lang; active?: boolean }
   profileRef.current = profile;
 
   const isKnownStrategy = (val: string): val is StrategyId =>
-    val === "zilem" ||
     PRIMARY_STRATEGIES.some((s) => s.id === val) ||
     EXTRA_STRATEGIES.some((s) => s.id === val);
 
@@ -540,6 +542,29 @@ export function FpsTab({ lang, active = true }: { lang: Lang; active?: boolean }
       window.removeEventListener("keydown", onKey);
     };
   }, [ctxMenu]);
+
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    let cancelled = false;
+    listen<{ path: string; percent: number; stage?: string }>("x1t:fps-progress", (ev) => {
+      if (!ev?.path || !Number.isFinite(ev.percent)) return;
+      const pct = Math.max(0, Math.min(100, ev.percent));
+      setItems((prev) =>
+        prev.map((it) =>
+          it.path.toLowerCase() === ev.path.toLowerCase() && it.status === "patching"
+            ? { ...it, progress: pct, stage: ev.stage || it.stage }
+            : it
+        )
+      );
+    }).then((fn) => {
+      if (cancelled) fn();
+      else unlisten = fn;
+    });
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, []);
 
   useEffect(() => {
     let unlisten: (() => void) | undefined;
@@ -742,7 +767,9 @@ export function FpsTab({ lang, active = true }: { lang: Lang; active?: boolean }
     for (const target of targets) {
       setItems((prev) =>
         prev.map((it) =>
-          it.path === target.path ? { ...it, status: "patching", error: null } : it
+          it.path === target.path
+            ? { ...it, status: "patching", error: null, progress: 0, stage: undefined }
+            : it
         )
       );
       try {
@@ -786,8 +813,8 @@ export function FpsTab({ lang, active = true }: { lang: Lang; active?: boolean }
           prev.map((it) =>
             it.path === target.path
               ? entry?.ok
-                ? { ...it, status: "done", output: entry.output, error: null }
-                : { ...it, status: "error", error: entry?.error || "Patch failed" }
+                ? { ...it, status: "done", output: entry.output, error: null, progress: 100, stage: undefined }
+                : { ...it, status: "error", error: entry?.error || "Patch failed", progress: undefined, stage: undefined }
               : it
           )
         );
@@ -850,9 +877,10 @@ export function FpsTab({ lang, active = true }: { lang: Lang; active?: boolean }
   const latestDoneOutput =
     [...items].reverse().find((i) => i.status === "done" && Boolean(i.output))?.output ?? null;
   const requiresH264 =
+    strategy === "x1t-haze" ||
+    strategy === "zilem" ||
     strategy === "zilem-mobile" ||
     strategy === "zilem-v3" ||
-    strategy === "x1t-haze" ||
     strategy === "tiktok-ts-remux";
   const preflightCount = [
     fixCodec,
@@ -963,7 +991,6 @@ export function FpsTab({ lang, active = true }: { lang: Lang; active?: boolean }
                     {PRIMARY_STRATEGIES.map((s) => (
                       <option key={s.id} value={s.id}>{s.label}</option>
                     ))}
-                    <option value="zilem">X1T Zilem (Quality x264 CRF 18)</option>
                   </optgroup>
                   <optgroup label="Advanced / Legacy">
                     {EXTRA_STRATEGIES.map((s) => (
@@ -1446,6 +1473,22 @@ export function FpsTab({ lang, active = true }: { lang: Lang; active?: boolean }
                           )}
                           {item.error && (
                             <div className="mt-1.5 text-xs text-[var(--danger)]">{item.error}</div>
+                          )}
+                          {item.status === "patching" && (
+                            <div className="mt-2 space-y-1">
+                              <div className="flex items-center justify-between text-[0.6875rem] tabular-nums text-[var(--text2)]">
+                                <span>{item.stage || "Encoding…"}</span>
+                                <span className="font-semibold text-[var(--text)]">
+                                  {Math.round(item.progress ?? 0)}%
+                                </span>
+                              </div>
+                              <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/[0.08]">
+                                <div
+                                  className="h-full rounded-full bg-[#E5384F] transition-[width] duration-150 ease-out"
+                                  style={{ width: `${Math.round(item.progress ?? 0)}%` }}
+                                />
+                              </div>
+                            </div>
                           )}
                         </div>
 

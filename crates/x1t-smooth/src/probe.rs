@@ -210,6 +210,7 @@ mod tests {
             color_primaries: None,
             color_transfer: None,
             color_space: None,
+            color_range: None,
             pix_fmt: Some("yuv420p".into()),
             file_size_bytes: Some(15_000_000),
         }

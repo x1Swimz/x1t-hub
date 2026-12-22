@@ -173,6 +173,7 @@ pub fn parse_probe(path: &Path, data: &Value) -> Result<VideoInfo> {
         color_primaries: value_as_str(video.get("color_primaries")),
         color_transfer: value_as_str(video.get("color_transfer")),
         color_space: value_as_str(video.get("color_space")),
+        color_range: value_as_str(video.get("color_range")),
         pix_fmt: value_as_str(video.get("pix_fmt")),
         file_size_bytes,
     })
@@ -289,13 +290,20 @@ fn find_child<'a>(slice: &'a [u8], target: &[u8; 4]) -> Option<&'a [u8]> {
     find_all_children(slice, target).into_iter().next()
 }
 
-fn parse_colr(box_payload: &[u8]) -> (Option<String>, Option<String>, Option<String>) {
+fn parse_colr(
+    box_payload: &[u8],
+) -> (
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+) {
     if box_payload.len() < 10 {
-        return (None, None, None);
+        return (None, None, None, None);
     }
     let kind = &box_payload[..4];
     if kind != b"nclx" && kind != b"nclc" {
-        return (None, None, None);
+        return (None, None, None, None);
     }
     let p = be_u16(box_payload, 4)
         .and_then(color_primaries_name)
@@ -306,26 +314,42 @@ fn parse_colr(box_payload: &[u8]) -> (Option<String>, Option<String>, Option<Str
     let m = be_u16(box_payload, 8)
         .and_then(color_matrix_name)
         .map(str::to_string);
-    (p, t, m)
+    let r = if kind == b"nclx" && box_payload.len() >= 11 {
+        Some(if (box_payload[10] & 0x80) != 0 {
+            "pc".to_string()
+        } else {
+            "tv".to_string()
+        })
+    } else {
+        None
+    };
+    (p, t, m, r)
 }
 
-fn video_color(stsd_data: &[u8]) -> (Option<String>, Option<String>, Option<String>) {
+fn video_color(
+    stsd_data: &[u8],
+) -> (
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+) {
     if stsd_data.len() < 94 {
-        return (None, None, None);
+        return (None, None, None, None);
     }
     let Some(entry_size) = be_u32(stsd_data, 8) else {
-        return (None, None, None);
+        return (None, None, None, None);
     };
     let entry_end = stsd_data
         .len()
         .min(8usize.saturating_add(entry_size as usize));
     if entry_end <= 94 {
-        return (None, None, None);
+        return (None, None, None, None);
     }
     if let Some(colr) = find_child(&stsd_data[94..entry_end], b"colr") {
         parse_colr(colr)
     } else {
-        (None, None, None)
+        (None, None, None, None)
     }
 }
 
@@ -414,6 +438,7 @@ pub fn probe_direct(path: &Path) -> Result<VideoInfo> {
     let mut v_primaries: Option<String> = None;
     let mut v_transfer: Option<String> = None;
     let mut v_space: Option<String> = None;
+    let mut v_range: Option<String> = None;
 
     let mut has_audio = false;
     let mut audio_codec: Option<String> = None;
@@ -514,10 +539,11 @@ pub fn probe_direct(path: &Path) -> Result<VideoInfo> {
                                     "mp4v" => "mpeg4".into(),
                                     _ => raw_codec,
                                 };
-                                let (p, t, m) = video_color(stsd);
+                                let (p, t, m, r) = video_color(stsd);
                                 v_primaries = p;
                                 v_transfer = t;
                                 v_space = m;
+                                v_range = r;
                             }
                         }
                     }
@@ -585,6 +611,7 @@ pub fn probe_direct(path: &Path) -> Result<VideoInfo> {
         color_primaries: v_primaries,
         color_transfer: v_transfer,
         color_space: v_space,
+        color_range: v_range,
         pix_fmt: None,
         file_size_bytes: Some(file_size),
     })
@@ -648,7 +675,8 @@ mod tests {
                     "bit_rate": "12000000",
                     "color_primaries": "bt709",
                     "color_transfer": "bt709",
-                    "color_space": "unknown"
+                    "color_space": "unknown",
+                    "color_range": "pc"
                 },
                 {
                     "codec_type": "audio",
@@ -670,5 +698,6 @@ mod tests {
         assert_eq!(info.audio_sample_rate, Some(48000));
         assert_eq!(info.color_primaries.as_deref(), Some("bt709"));
         assert_eq!(info.color_space, None);
+        assert_eq!(info.color_range.as_deref(), Some("pc"));
     }
 }

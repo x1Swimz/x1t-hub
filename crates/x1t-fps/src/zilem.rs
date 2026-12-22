@@ -2170,58 +2170,6 @@ fn build_haze_metadata(tag: &str) -> Atom {
     Atom::container(*b"udta", vec![meta])
 }
 
-fn last_audio_sample_spans(audio: &Atom) -> Result<Vec<(u64, usize)>> {
-    let stbl = audio.require(b"mdia")?.require(b"minf")?.require(b"stbl")?;
-    let stsz = stbl.require(b"stsz")?;
-    let sample_size = read_u32(&stsz.payload, 4)?;
-    let count = read_u32(&stsz.payload, 8)? as usize;
-    if sample_size != 0 {
-        return Err(X1tError::FileOrPatch(
-            "fixed-size audio sample tables are not supported by X1T Haze".into(),
-        ));
-    }
-    if count < TAIL_REPLACED_SAMPLES || stsz.payload.len() < 12 + count * 4 {
-        return Err(X1tError::FileOrPatch(format!(
-            "audio track has fewer than {TAIL_REPLACED_SAMPLES} samples"
-        )));
-    }
-    let chunk_offsets = read_chunk_offsets(stbl)?;
-    let widths = chunk_widths(&stsc_runs(stbl)?, chunk_offsets.len())?;
-
-    let mut spans = Vec::with_capacity(TAIL_REPLACED_SAMPLES);
-    let mut sample_idx = 0usize;
-    for (chunk_idx, &(spc, _)) in widths.iter().enumerate() {
-        let mut cur = chunk_offsets[chunk_idx];
-        for _ in 0..spc {
-            if sample_idx >= count {
-                return Err(X1tError::FileOrPatch(
-                    "audio stsc sample count exceeds stsz count".into(),
-                ));
-            }
-            let sz = read_u32(&stsz.payload, 12 + sample_idx * 4)? as usize;
-            if sample_idx >= count - TAIL_REPLACED_SAMPLES {
-                if sz < TAIL_FRAME.len() {
-                    return Err(X1tError::FileOrPatch(format!(
-                        "audio tail sample {sample_idx} is {sz} bytes (< {} required)",
-                        TAIL_FRAME.len()
-                    )));
-                }
-                spans.push((cur, sz));
-            }
-            cur = cur
-                .checked_add(sz as u64)
-                .ok_or_else(|| X1tError::FileOrPatch("audio sample offset overflow".into()))?;
-            sample_idx += 1;
-        }
-    }
-    if spans.len() != TAIL_REPLACED_SAMPLES {
-        return Err(X1tError::FileOrPatch(
-            "audio stsc does not cover all audio samples".into(),
-        ));
-    }
-    Ok(spans)
-}
-
 pub fn build_haze<FEv>(
     src: &Path,
     out: &Path,
@@ -2285,15 +2233,6 @@ where
     let mut video = video_opt.ok_or_else(|| X1tError::FileOrPatch("no video track".into()))?;
     let mut audio = audio_opt.ok_or_else(|| X1tError::FileOrPatch("no audio track".into()))?;
 
-    let tail_spans = last_audio_sample_spans(&audio)?;
-    let src_mdat_end = src_mdat_data_offset + src_mdat_data_len;
-    for &(off, sz) in &tail_spans {
-        if off < src_mdat_data_offset || off.saturating_add(sz as u64) > src_mdat_end {
-            return Err(X1tError::FileOrPatch(
-                "audio tail sample lies outside mdat".into(),
-            ));
-        }
-    }
     let new_mdat_data_len = src_mdat_data_len;
     let new_mdat_hdr_size: u64 = if new_mdat_data_len + 8 > u64::from(u32::MAX) {
         16
@@ -2397,23 +2336,14 @@ where
     }
 
     let free_box: [u8; 8] = [0, 0, 0, 8, b'f', b'r', b'e', b'e'];
-    let final_mdat_data_offset =
-        ftyp_bytes.len() as u64 + moov_bytes.len() as u64 + 8 + new_mdat_hdr_size;
     let new_mdat_total = new_mdat_hdr_size + new_mdat_data_len;
     let output_size = ftyp_bytes.len() as u64 + moov_bytes.len() as u64 + 8 + new_mdat_total;
-    let max_pad = tail_spans
-        .iter()
-        .map(|&(_, sz)| sz - TAIL_FRAME.len())
-        .max()
-        .unwrap_or(0);
-    let zeros = vec![0u8; max_pad];
 
     let write_res = (|| -> Result<()> {
         let mut writer = OpenOptions::new()
             .write(true)
             .create(true)
             .truncate(true)
-            .read(true)
             .open(out)?;
         writer.write_all(&ftyp_bytes)?;
         writer.write_all(&moov_bytes)?;
@@ -2446,15 +2376,6 @@ where
                 ));
             }
         }
-        for &(orig_off, sz) in &tail_spans {
-            let out_off = final_mdat_data_offset + (orig_off - src_mdat_data_offset);
-            writer.seek(SeekFrom::Start(out_off))?;
-            writer.write_all(&TAIL_FRAME)?;
-            let pad = sz - TAIL_FRAME.len();
-            if pad > 0 {
-                writer.write_all(&zeros[..pad])?;
-            }
-        }
         writer.flush()?;
         Ok(())
     })();
@@ -2466,7 +2387,7 @@ where
 
     on_event(ZilemEvent::Progress(1.0));
     on_event(ZilemEvent::Log(&format!(
-        "[HAZE] {} video samples copied (faststart single-mdat), {TAIL_REPLACED_SAMPLES} audio tail samples patched in-place (zero-padded), tag '{tag}'",
+        "[HAZE] {} video samples copied (faststart single-mdat, clean audio tail), tag '{tag}'",
         info.video_samples
     )));
 
@@ -2613,7 +2534,7 @@ pub fn verify_haze_output(src: &Path, out: &Path, tag: &str) -> Result<()> {
             src_info.audio_samples
         )));
     }
-    for i in (cnt - TAIL_REPLACED_SAMPLES)..cnt {
+    for i in cnt.saturating_sub(TAIL_REPLACED_SAMPLES)..cnt {
         let tgt_sz = read_u32(&stsz.payload, 12 + i * 4)?;
         let src_sz = read_u32(&src_stsz.payload, 12 + i * 4)?;
         if tgt_sz != src_sz {
@@ -2623,15 +2544,19 @@ pub fn verify_haze_output(src: &Path, out: &Path, tag: &str) -> Result<()> {
         }
     }
 
-    let spans = last_audio_sample_spans(a_traks[0])?;
-    let mut t_f = File::open(out)?;
-    for (off, sz) in spans {
-        let bytes = read_exact_at(&mut t_f, off, sz)?;
-        if bytes[..TAIL_FRAME.len()] != TAIL_FRAME
-            || bytes[TAIL_FRAME.len()..].iter().any(|&b| b != 0)
-        {
+    let check_len = usize::try_from(src_mdat_data_len.min(65_536)).unwrap_or(65_536);
+    if check_len > 0 {
+        let src_tail_off =
+            src_mdats[0].offset + src_mdats[0].header_size + src_mdat_data_len - check_len as u64;
+        let tgt_tail_off =
+            tgt_s.top[3].offset + tgt_s.top[3].header_size + tgt_mdat_data_len - check_len as u64;
+        let mut s_f = File::open(src)?;
+        let mut t_f = File::open(out)?;
+        let src_tail = read_exact_at(&mut s_f, src_tail_off, check_len)?;
+        let tgt_tail = read_exact_at(&mut t_f, tgt_tail_off, check_len)?;
+        if tgt_tail != src_tail {
             return Err(X1tError::FileOrPatch(
-                "x1t-haze audio tail payload is not intact".into(),
+                "x1t-haze mdat tail payload differs from source".into(),
             ));
         }
     }
@@ -2661,4 +2586,5 @@ mod tests {
         assert_eq!(read_u64(&co64.payload, 8).unwrap(), 100);
         assert_eq!(read_u64(&co64.payload, 16).unwrap(), big_offset);
     }
+
 }

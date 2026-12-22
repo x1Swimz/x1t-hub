@@ -48,6 +48,8 @@ pub struct VideoInfo {
     pub color_primaries: Option<String>,
     pub color_transfer: Option<String>,
     pub color_space: Option<String>,
+    #[serde(default)]
+    pub color_range: Option<String>,
     pub pix_fmt: Option<String>,
     pub file_size_bytes: Option<u64>,
 }

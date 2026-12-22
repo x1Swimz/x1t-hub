@@ -415,7 +415,6 @@ where
     let strategy = get_strategy(&req.strategy)?;
     let is_ts = strategy.name.starts_with("tiktok-ts");
     let is_zilem = strategy.name.starts_with("zilem");
-    let is_zilem_encode = strategy.name == "zilem";
     let is_haze = strategy.name == "x1t-haze";
     if !strategy.direct && paths.is_none() {
         return Err(X1tError::FileOrPatch(format!(
@@ -455,16 +454,17 @@ where
             strategy.label
         )));
     }
-    if ((is_zilem && !is_zilem_encode) || is_haze) && !is_supported_direct_codec(&before.codec) {
+    if (is_zilem || is_haze) && !is_supported_direct_codec(&before.codec) {
         return Err(X1tError::FileOrPatch(format!(
             "{} requires an H.264, H.265 (HEVC), or AV1 source; found '{}'.",
             strategy.label, before.codec
         )));
     }
-    if is_zilem_encode && !before.has_audio {
-        return Err(X1tError::FileOrPatch(
-            "X1T Zilem requires an audio track (AAC-LC 48 kHz stereo).".into(),
-        ));
+    if (is_zilem || is_haze) && !before.has_audio {
+        return Err(X1tError::FileOrPatch(format!(
+            "{} requires an audio track (AAC-LC 48 kHz stereo).",
+            strategy.label
+        )));
     }
     if let Some(br) = before.bit_rate {
         if br > BITRATE_TRIGGER_BPS {
@@ -656,66 +656,6 @@ where
                 }),
             })?;
         } else if is_zilem {
-            if is_zilem_encode {
-                let ff = paths.ok_or_else(|| {
-                    X1tError::FileOrPatch(format!(
-                        "Strategy '{}' requires FFmpeg executable, but FFmpeg is not configured.",
-                        strategy.label
-                    ))
-                })?;
-                let encoded_tmp = tmp.with_extension("zilem-enc.mp4");
-                let mut work_req = req.clone();
-                work_req.src = work_src.clone();
-                let mut args = build_ffmpeg_args(strategy, &work_req, &work_before, &encoded_tmp)?;
-                if !extra_args.is_empty() {
-                    let last = args.pop();
-                    args.extend(extra_args.iter().cloned());
-                    if let Some(l) = last {
-                        args.push(l);
-                    }
-                }
-                emit(PatchEvent::Log {
-                    level: "INFO",
-                    message: "Encoding with Zilem Quality Method (libx264 CRF 18, Rec.709, loudnorm -14 LUFS)...".into(),
-                });
-                let mut stderr_tail = Vec::new();
-                let code = match run_ffmpeg_streaming(
-                    &ff.ffmpeg,
-                    &args,
-                    |is_stdout, line| {
-                        if is_stdout {
-                            if let Some(frac) = parse_progress(line, before.duration_s) {
-                                emit(PatchEvent::Progress((0.90 * frac).clamp(0.0, 0.90)));
-                            }
-                        } else {
-                            stderr_tail.push(line.to_string());
-                            if stderr_tail.len() > 15 {
-                                stderr_tail.remove(0);
-                            }
-                            emit(PatchEvent::Log {
-                                level: "DEBUG",
-                                message: line.to_string(),
-                            });
-                        }
-                    },
-                    cancel,
-                    force,
-                ) {
-                    Ok(code) => code,
-                    Err(err) => {
-                        let _ = fs::remove_file(&encoded_tmp);
-                        return Err(err);
-                    }
-                };
-                if code != 0 {
-                    let _ = fs::remove_file(&encoded_tmp);
-                    return Err(X1tError::FileOrPatch(format!(
-                        "ffmpeg exited with code {code}"
-                    )));
-                }
-                work_src = encoded_tmp;
-                color_done = true;
-            }
             emit(PatchEvent::Log {
                 level: "INFO",
                 message: format!("Executing {}...", strategy.label),
@@ -743,14 +683,7 @@ where
                 trailer_name,
                 cancel,
                 |ev| match ev {
-                    ZilemEvent::Progress(frac) => {
-                        let mapped = if is_zilem_encode {
-                            0.90 + 0.10 * frac
-                        } else {
-                            frac
-                        };
-                        emit(PatchEvent::Progress(mapped));
-                    }
+                    ZilemEvent::Progress(frac) => emit(PatchEvent::Progress(frac)),
                     ZilemEvent::Log(msg) => emit(PatchEvent::Log {
                         level: "DEBUG",
                         message: msg.to_string(),
@@ -1175,7 +1108,8 @@ where
     FEmit: FnMut(PatchEvent),
 {
     let strat = get_strategy(&req.strategy)?;
-    let is_zilem_direct = strat.name == "zilem-mobile" || strat.name == "zilem-v3";
+    let is_zilem_direct =
+        strat.name == "zilem" || strat.name == "zilem-mobile" || strat.name == "zilem-v3";
     let needs_staging_strategy =
         is_zilem_direct || strat.name == "x1t-haze" || strat.name == "tiktok-ts-remux";
     let any_fix = req.auto_fix_codec
