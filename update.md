@@ -1,11 +1,69 @@
 ---
 tags: [type/hub, project/changelog]
-updated: 2026-12-19
+updated: 2026-12-23
 ---
 
 # Project Changelog Hub
 
 Root Obsidian hub for verified features, milestones, refactors, and bug fixes.
+
+## 2026-12-23 — [[2026-12-23-proptest-pool-vram-cache-and-cq-fix]]
+
+- Added `proptest` suites across `x1t-fps`, `x1t-blur`, `x1t-smooth`, `x1t-ud`, and `src-tauri`, wrote `docs/invariants-and-proofs.md`, and fixed 7 counterexamples (`mp4.rs`, `accumulator.rs`, `weights.rs`, `settings.rs`, `batch_queue.rs`, `subtitles.rs`, `workflow.rs`).
+- Added P1 bounded buffer pools in `crates/x1t-blur/src/pipeline.rs` (`WindowState` free pool `64 MiB`/`8`, `InterpCache` FIFO `256 MiB`/`32`, zero `unsafe`), cutting synthetic 1080p allocated MiB by `95.2%–97.7%` and elapsed time by `38.8%–48.1%` with bit-exact output.
+- Added P2 `SingleSlotCache<K, V>` (`max = 1`, Drop-Before-Create, generation-fenced) in `src-tauri/src/blur_tools.rs` plus `BatchQueueCore::next_pending_is_blur()` evaluated at completion via closure in `src-tauri/src/batch_queue.rs`; live RTX 4060 smoke test verified `ORT RIFE initialized` dropped `2 -> 1` on mid-flight enqueue and cancel dropped VRAM `2300 -> 1880 -> 1860 MiB` in `~1s`.
+- Replaced crushed viewport breakpoints with `@container x1t-stage` container queries (`src/components/shell/x1t-shell.css`, `shellPrefs.ts`, `X1tShell.tsx`) across `BlurTab`, `FpsTab`, `OverlayTab`, `OverlayProfilesBar`, `SmoothFrameTab`, `CheckerTab`, and `FpsComparisonCard`.
+- **Verification & Build:** `.\scripts\qc.ps1 -Build` passed 8/8 QC gates (`132` workspace tests + `1` ignored, `66` `src-tauri` tests, `0` failed, `0` new clippy warnings) and rebuilt `x1t-hub.exe` (`9.62 MiB`, `10,084,864` B) + `X1T Hub_2.0.0_x64-setup.exe` (`58.88 MiB`, `61,740,193` B); `tauri build` exited `1` at updater `.sig` signing (`TAURI_SIGNING_PRIVATE_KEY` unset).
+- **Modules:** [[x1t-blur]], [[x1t-fps]], [[x1t-smooth]], [[x1t-ud]], [[batch-queue]], [[X1tShell]], [[FpsTab]], [[SmoothFrameTab]]
+
+## 2026-12-20 — [[2026-12-20-remove-fps-credits]]
+
+- Removed the FPS Patcher credit system (`src-tauri/src/credits.rs`, `src/features/fps/credits/`, `scripts/mint-credit-code.mjs`) and dropped `CreditService` state plus `fps_credit_status`, `fps_credit_packages`, and `fps_credit_redeem` IPC commands (`src-tauri/src/lib.rs`, `src-tauri/src/commands.rs`, `src-tauri/src/fps_tools.rs`).
+- Removed `CreditBadge`, `TopUpModal`, `useCredits`, balance gating, and `NO_CREDITS` handling from `src/features/fps/FpsTab.tsx`, cleaned `sha2` and `ed25519-compact` from `src-tauri/Cargo.toml`, and updated `README.md`.
+- Added EN/TH 1920x1080 infographics under `brandkit/` (`x1t-fps-no-credits-infographic*.{html,png}`) matching `brand-lock.json` and fixed the Thai `.compare` flex overflow (`flex: 1 0 auto`).
+- **Verification & Build:** `.\scripts\qc.ps1 -Build` passed 8/8 QC gates (`106` workspace tests + `55` `src-tauri` tests, `0` failed) and rebuilt `X1T Hub_2.0.0_x64-setup.exe` (`58.87 MiB`, `61,729,345` B) + `x1t-hub.exe` (`9.59 MiB`, `10,059,264` B); `tauri build` exited `1` at updater `.sig` signing (`TAURI_SIGNING_PRIVATE_KEY` unset).
+- **Modules:** [[FpsTab]], [[x1t-fps]]
+
+## 2026-12-19 — [[2026-12-19-zilem-haze-direct-primary]]
+
+- Switched `zilem` (`label: "X1T Zilem"`) and `x1t-haze` (`label: "X1T Haze"`) to `direct: true` container-only patching (`crates/x1t-fps/src/strategies.rs`, `crates/x1t-fps/src/patcher.rs`), removing Stage 1 FFmpeg encoding so `build_haze` and `build_zilem(..., ZilemVariant::V1, ...)` run directly without re-encoding (`0.0–1.0` progress).
+- Restored `"zilem"` and `"x1t-haze"` to `patch_with_staging` / `remux_mp4` (`patcher.rs`) and CLI `is_staging_strategy` (`crates/x1t-cli/src/main.rs`), enforcing upfront `is_supported_direct_codec` and `has_audio` checks.
+- Promoted `zilem` to the primary box in `src/features/fps/FpsTab.tsx`, moved `zilem-mobile` to `EXTRA_STRATEGIES` (`X1T Zilem Mobile (Tail Patch)`), removed the duplicate `zilem` dropdown option, and added `x1t-haze` + `zilem` to `requiresH264`.
+- Updated `crates/x1t-fps/tests/fps_engine_tests.rs` (verified `patch(&req, None, ...)` succeeds without FFmpeg for both) and `.agent/skills/x1t-hub-qc/references/mp4-patcher.md`.
+- **Verification & Build:** `.\scripts\qc.ps1 -Build` passed 8/8 QC gates (`106` workspace tests + `62` `src-tauri` tests, `0` failed) and rebuilt `X1T Hub_2.0.0_x64-setup.exe` (`59.01 MiB`, `61,871,723` B) + `x1t-hub.exe` (`9.83 MiB`, `10,302,976` B); `tauri build` exited `1` at updater `.sig` signing (`TAURI_SIGNING_PRIVATE_KEY` unset).
+- **Modules:** [[x1t-fps]], [[x1t-cli]], [[FpsTab]]
+
+## 2026-12-19 — [[2026-12-19-x1t-haze-nvenc-and-fps-progress]]
+
+- Added GPU `h264_nvenc` (`-preset p4 -rc vbr -cq 14 -maxrate 50M -bufsize 78M`, Rec.709 `bt709` `tv`, SEI strip, AAC `164k`) for `x1t-haze` in `crates/x1t-fps/src/strategies.rs` with automatic CPU `libx264` fallback in `crates/x1t-fps/src/patcher.rs` and unit test `haze_nvenc_args_include_gpu_encoder_and_color_tags`.
+- Added throttled `x1t:fps-progress` backend events (`FpsProgressPayload { path, percent, stage }`) in `src-tauri/src/fps_tools.rs` and rendered live Crimson `#E5384F` `%` progress bar + stage label (`GPU NVENC`, `CPU x264`, `Patching MP4`) in `src/features/fps/FpsTab.tsx`.
+- **Verification & Build:** `.\scripts\qc.ps1 -Build` passed 8/8 QC gates (`106` workspace tests + `62` `src-tauri` tests, `0` failed) and rebuilt `X1T Hub_2.0.0_x64-setup.exe` (`58.95 MiB`, `61,813,536` B) + `x1t-hub.exe` (`9.84 MiB`, `10,321,408` B); `tauri build` exited `1` at updater `.sig` signing (`TAURI_SIGNING_PRIVATE_KEY` unset).
+- **Modules:** [[x1t-fps]], [[FpsTab]]
+
+## 2026-12-19 — [[2026-12-19-ui-v2-interior-crimson-overhaul]]
+
+- Overrode Prism Indigo accent variables inside `.x1t-shell` (`src/components/shell/x1t-shell.css`) to Crimson Dark (`#C8283F` / `#E5384F`), harmonized embedded `.hub-dl` (`DownloaderApp`) surfaces/inputs/progress bars/buttons, and added `.x1t-checkerboard`.
+- Upgraded `CheckerTab.tsx` (studio header, 3-card KPI strip, interactive Crimson `Best Times` bar chart) and `FpsTab.tsx` (spacious preset cards with `Selected` pill, framed drop zone icon, 3-tile status summary, `x1t-cta`).
+- Upgraded `OverlayTab.tsx` (`.x1t-checkerboard` + crosshair HUD preview canvas, `NVML Monitor` badge) plus `BlurTab.tsx` and `SmoothFrameTab.tsx` (studio header framing and `x1t-cta` primary buttons).
+- **Verification & Build:** `.\scripts\qc.ps1 -Build` passed all 8 QC gates (`fmt`, `tsc --noEmit`, `next build`, `clippy`, `cargo test` workspace + `src-tauri` `62 passed; 0 failed`) and rebuilt `X1T Hub_2.0.0_x64-setup.exe` (`58.96 MiB`) + `x1t-hub.exe` (`9.83 MiB`); `tauri build` exited `1` at updater signing (`TAURI_SIGNING_PRIVATE_KEY` unset).
+- **Modules:** [[X1tShell]], [[FpsTab]], [[SmoothFrameTab]], [[batch-queue]]
+
+## 2026-12-19 — [[2026-12-19-x1t-haze-2stage-x264-crf9]]
+
+- Upgraded `x1t-haze` to a 2-stage pipeline (`direct: false`, kept default): `libx264 -preset faster -crf 9 -maxrate 50M -bufsize 78M -profile:v high -level:v 4.2 -pix_fmt yuv420p -g 250 -bf 3 -r 60 -fps_mode cfr`, even source resolution + `setsar=1`, `setparams` + output tags for `bt709` x3 + `tv` (`colr nclx`), automatic `pc -> tv` conversion, `-bsf:v filter_units=remove_types=6` (`NAL 6 = 0`), AAC-LC `48 kHz` stereo `164k` (no `loudnorm`), and `-movflags +faststart`.
+- Removed `TAIL_FRAME` overwrite from `build_haze` (`zilem.rs`) to fix `ChannelElement 1.0 missing` / `LFE+LFE2` tail decode corruption while keeping `HAZE_TAG = "X1T Hub | x1t-haze"` and preserving `TAIL_FRAME` for `zilem-mobile`.
+- Added `VideoInfo.color_range` (`fps_types.rs`, `prober.rs` incl. `colr nclx` byte 10 and `ffprobe` fallback in `patcher.rs`); removed `x1t-haze` from CLI `is_staging_strategy` and UI `requiresH264`.
+- **Verification & Build:** `.\scripts\qc.ps1 -Build` passed 8/8 QC gates (`105` workspace tests + `62` `src-tauri` tests); real `x1t-cli` encodes passed `colr nclx`, `NAL 6 = 0`, `trace_headers`, EOF decode `rc=0`, and `0` `VBV buffer > level limit` warnings under `-bufsize 78M` (`dark_tv`: `14,080.4 kbps`, `bright_motion_tv`: `55,891.8 kbps`). Built `X1T Hub_2.0.0_x64-setup.exe` (`58.95 MiB`, `61,811,146` B) + `x1t-hub.exe` (`9.83 MiB`, `10,308,608` B); `tauri build` exited `1` at updater signing (`TAURI_SIGNING_PRIVATE_KEY` unset).
+- **Modules:** [[x1t-fps]], [[x1t-core]], [[x1t-cli]], [[FpsTab]]
+
+## 2026-12-19 — [[2026-12-19-ui-v2-shell-migration-v2-0-0]]
+
+- Migrated the production desktop shell to `src/components/shell/` (`X1tShell`, `DragSplitter`, `ShellCommandPalette`, `ShellSettingsDrawer`, `shellPrefs`, `x1t-shell.css`) on branch `feat/ui-v2-migration` with default hybrid **Layout C (Dock) + Collapsible/Resizable Left Rail** and live A/B/C switching in UI Settings (`Ctrl+,`).
+- Connected all 6 real modules, `BatchQueueDrawer` (`mode="dock" | "drawer"`), Watch Folder, real GPU/DL telemetry, Tauri window controls, and `tauri://drag-drop` fallback with zero Rust edits in `src-tauri/` and removed `src/app/ui-lab/` + `src/components/ui-lab/`.
+- Added motion presets (`off`/`standard`/`fluid`/`expressive`), non-unmounting startup reveal replay (`--x1t-intro-shift` / `--x1t-intro-scale`), speed (`0.5x–1.5x`), font scale (`90%–140%`), UI density, resizable panel splitters (`x1t_ui_prefs_v1`), and fixed narrow-dock wrapping in `BatchQueueDrawer.tsx`.
+- Bumped version from `1.8.5` to `2.0.0` across `package.json`, `Cargo.toml`, `src-tauri/Cargo.toml`, and `src-tauri/tauri.conf.json`.
+- **Verification & Build:** `.\scripts\qc.ps1 -Build` passed all 8 QC gates (`tsc --noEmit`, `next build`, `cargo fmt`, `cargo clippy`, `cargo test` workspace + `src-tauri` `62 passed; 0 failed`) and built `X1T Hub_2.0.0_x64-setup.exe` (`58.96 MiB`) + `x1t-hub.exe` (`9.83 MiB`); `tauri build` exited `1` at updater signing (`TAURI_SIGNING_PRIVATE_KEY` unset).
+- **Modules:** [[X1tShell]], [[batch-queue]], [[FpsTab]], [[SmoothFrameTab]]
 
 ## 2026-12-19 — [[2026-12-19-zilem-quality-x264-preset]]
 

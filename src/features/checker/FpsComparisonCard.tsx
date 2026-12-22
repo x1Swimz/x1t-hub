@@ -283,7 +283,7 @@ export function FpsComparisonCard({
           <div className="mt-0.5 text-[var(--muted)]">{t.emptySub}</div>
         </div>
       ) : (
-        <div className="mt-3 grid gap-3 md:grid-cols-2">
+        <div className="x1t-cq-compare mt-3">
           <div className="rounded-[10px] border border-[var(--border)] bg-[var(--raised)] p-3">
             <div className="mb-2 flex items-center justify-between text-xs font-semibold text-[var(--text)]">
               <span>{t.preTitle}</span>

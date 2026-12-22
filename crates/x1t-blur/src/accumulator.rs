@@ -18,7 +18,12 @@ pub fn compute_shutter_samples(
     weights: &[f64],
     total_src_frames: Option<usize>,
 ) -> Vec<ShutterSample> {
-    if weights.is_empty() || src_fps <= 0.0 || interp_fps <= 0.0 || out_fps <= 0.0 {
+    if weights.is_empty()
+        || total_src_frames == Some(0)
+        || src_fps <= 0.0
+        || interp_fps <= 0.0
+        || out_fps <= 0.0
+    {
         return Vec::new();
     }
 
@@ -134,8 +139,13 @@ impl MotionBlurAccumulator {
     /// Accumulate an RGB24 frame with optional gamma correction (`gamma == 1.0` uses fast linear add).
     pub fn accumulate_rgb24(&mut self, rgb: &[u8], weight: f32, gamma: f32) {
         debug_assert_eq!(rgb.len(), self.acc.len());
+        let safe_gamma = if gamma.is_finite() {
+            gamma.max(0.01)
+        } else {
+            1.0
+        };
         let inv_255 = 1.0_f32 / 255.0_f32;
-        if (gamma - 1.0).abs() < 1e-4 {
+        if (safe_gamma - 1.0).abs() < 1e-4 {
             self.acc
                 .par_chunks_mut(65536)
                 .zip(rgb.par_chunks(65536))
@@ -151,7 +161,7 @@ impl MotionBlurAccumulator {
                 .for_each(|(a_chunk, b_chunk)| {
                     for (a, &b) in a_chunk.iter_mut().zip(b_chunk.iter()) {
                         let norm = (f32::from(b) * inv_255).clamp(0.0, 1.0);
-                        *a += weight * norm.powf(gamma);
+                        *a += weight * norm.powf(safe_gamma);
                     }
                 });
         }
@@ -160,7 +170,12 @@ impl MotionBlurAccumulator {
     /// Accumulate a `[0.0, 1.0]` RGB f32 frame, clamping out-of-gamut values before `powf` to prevent `NaN`.
     pub fn accumulate_rgb_f32(&mut self, rgb_f32: &[f32], weight: f32, gamma: f32) {
         debug_assert_eq!(rgb_f32.len(), self.acc.len());
-        if (gamma - 1.0).abs() < 1e-4 {
+        let safe_gamma = if gamma.is_finite() {
+            gamma.max(0.01)
+        } else {
+            1.0
+        };
+        if (safe_gamma - 1.0).abs() < 1e-4 {
             self.acc
                 .par_chunks_mut(65536)
                 .zip(rgb_f32.par_chunks(65536))
@@ -185,7 +200,7 @@ impl MotionBlurAccumulator {
                         } else {
                             0.0
                         };
-                        *a += weight * clean.powf(gamma);
+                        *a += weight * clean.powf(safe_gamma);
                     }
                 });
         }
@@ -194,7 +209,12 @@ impl MotionBlurAccumulator {
     /// Convert accumulated float buffer back to RGB24 `u8`.
     pub fn finish_to_rgb24(&self, out: &mut [u8], gamma: f32) {
         debug_assert_eq!(out.len(), self.acc.len());
-        if (gamma - 1.0).abs() < 1e-4 {
+        let safe_gamma = if gamma.is_finite() {
+            gamma.max(0.01)
+        } else {
+            1.0
+        };
+        if (safe_gamma - 1.0).abs() < 1e-4 {
             out.par_chunks_mut(65536)
                 .zip(self.acc.par_chunks(65536))
                 .for_each(|(dst_chunk, a_chunk)| {
@@ -208,7 +228,7 @@ impl MotionBlurAccumulator {
                     }
                 });
         } else {
-            let inv_gamma = 1.0 / gamma.max(0.01);
+            let inv_gamma = 1.0 / safe_gamma;
             out.par_chunks_mut(65536)
                 .zip(self.acc.par_chunks(65536))
                 .for_each(|(dst_chunk, a_chunk)| {

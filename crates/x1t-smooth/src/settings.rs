@@ -181,8 +181,8 @@ pub fn resolve_and_validate(
             let mult = raw_mult.max(1.0);
             let raw_fps = probe.source_fps * mult;
 
-            let clamped_mult = if mult > probe.smooth_max_multiplier + 1e-9
-                || raw_fps > MAX_FPS_CAP + 1e-6
+            let clamped_mult = if mult > 1.0 + 1e-9
+                && (mult > probe.smooth_max_multiplier + 1e-9 || raw_fps > MAX_FPS_CAP + 1e-6)
             {
                 if clamp_to_cap {
                     was_clamped = true;
@@ -201,7 +201,11 @@ pub fn resolve_and_validate(
                 mult
             };
 
-            let out_fps = (probe.source_fps * clamped_mult).min(MAX_FPS_CAP);
+            let out_fps = if clamped_mult <= 1.0 + 1e-9 {
+                probe.source_fps
+            } else {
+                (probe.source_fps * clamped_mult).min(MAX_FPS_CAP)
+            };
             (clamped_mult, out_fps, None)
         }
         OutputMode::SlowMotion => {
@@ -322,6 +326,7 @@ mod tests {
             color_primaries: None,
             color_transfer: None,
             color_space: None,
+            color_range: None,
             pix_fmt: Some("yuv420p".into()),
             file_size_bytes: None,
         };

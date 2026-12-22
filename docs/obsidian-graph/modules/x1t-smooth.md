@@ -21,6 +21,7 @@ Frame interpolation crate (`crates/x1t-smooth`) and Tauri command bridge (`src-t
 
 ## Changelog
 
+- [[2026-12-23-proptest-pool-vram-cache-and-cq-fix]] — Allowed `1.0x` passthrough when `source_fps > MAX_FPS_CAP` (`1000.0`) in `settings.rs` and added `crates/x1t-smooth/tests/property_invariants.rs` (`5` tests).
 - [[2026-12-18-phase2-ort-gpu-tensorrt-fp16]] — Added `trt_cache_subdir` (`~/.x1t-hub/trt-cache/<model>_<w>x<h>`) and `"init"` TensorRT warmup pass in `engine.rs` and `smooth_tools.rs`.
 - [[2026-12-17-smooth-frame-phase1-opt-and-vram-guard]] — Switched `run_smooth_pipeline` to a bounded 3-stage `sync_channel(2)` pipeline with recycled pools and `interpolate_rgb24_with_ids` NCHW cache reuse.
 - [[2026-12-17-rife-6ch-input-layout-fix]] — Resolved `Got: 7 Expected: 6` runtime ONNX inference error on `RIFE v4.26 Heavy` via `x1t-blur` input layout fix.

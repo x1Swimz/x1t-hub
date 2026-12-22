@@ -304,6 +304,7 @@ interface BatchQueueDrawerProps {
   onCancel: (id: string) => void;
   onRetry: (id: string) => void;
   onClearDone: () => void;
+  mode?: "floating" | "dock" | "drawer";
 }
 
 type ToolTab = "loudness" | "trim" | "reframe" | "chain" | "subtitle";
@@ -319,6 +320,7 @@ export function BatchQueueDrawer({
   onCancel,
   onRetry,
   onClearDone,
+  mode = "floating",
 }: BatchQueueDrawerProps) {
   const [toolsOpen, setToolsOpen] = useState(false);
   const [toolTab, setToolTab] = useState<ToolTab>("loudness");
@@ -352,7 +354,7 @@ export function BatchQueueDrawer({
   } | null>(null);
 
   useEffect(() => {
-    if (!open || !getTauri()) return;
+    if ((!open && mode !== "dock") || !getTauri()) return;
     invoke<WorkflowWatcherStatus>("workflow_watcher_status")
       .then((st) => {
         setWatchEnabled(st.enabled);
@@ -369,9 +371,9 @@ export function BatchQueueDrawer({
         if (!subModelPath && st.model_path) setSubModelPath(st.model_path);
       })
       .catch(() => {});
-  }, [open, subModelPath]);
+  }, [open, mode, subModelPath]);
 
-  if (!open) return null;
+  if (!open && mode !== "dock") return null;
 
   const hasDone = jobs.some((j) => j.status === "done");
 
@@ -411,69 +413,78 @@ export function BatchQueueDrawer({
     }
   };
 
+  const containerClass =
+    mode === "dock"
+      ? "flex h-full w-full flex-col overflow-hidden bg-[#121216]"
+      : mode === "drawer"
+        ? "flex h-full w-full flex-col overflow-hidden rounded-t-[12px] border-x border-t border-[var(--border-strong)] bg-[#121216]"
+        : "fixed bottom-10 right-4 z-40 flex max-h-[500px] w-[390px] flex-col overflow-hidden rounded-[12px] border border-[var(--border-strong)] bg-[var(--panel)] shadow-[0_18px_48px_-14px_rgba(0,0,0,0.75)]";
+
   return (
     <section
       aria-label="Render batch queue"
-      className="fixed bottom-10 right-4 z-40 flex max-h-[500px] w-[390px] flex-col overflow-hidden rounded-[12px] border border-[var(--border-strong)] bg-[var(--panel)] shadow-[0_18px_48px_-14px_rgba(0,0,0,0.75)]"
+      className={containerClass}
     >
-      <header className="flex items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--surface)]/80 px-3 py-2">
-        <div className="flex min-w-0 items-center gap-2">
+      <header className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 border-b border-[var(--border)] bg-[var(--surface)]/80 px-3 py-2.5">
+        <div className="flex min-w-0 shrink-0 items-center gap-2">
           <Layers className="h-3.5 w-3.5 shrink-0 text-[var(--accent-light)]" />
-          <span className="text-xs font-semibold text-[var(--text)]">Render Queue</span>
-          <span className="rounded-full border border-[var(--border)] bg-[var(--raised)] px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-[var(--text2)]">
+          <span className="whitespace-nowrap text-xs font-semibold text-[var(--text)]">Render Queue</span>
+          <span className="shrink-0 rounded-full border border-[var(--border)] bg-[var(--raised)] px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-[var(--text2)]">
             {jobs.length}
           </span>
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex shrink-0 items-center gap-1.5">
           <span
             title="Live GPU / VRAM"
-            className="inline-flex items-center gap-1 rounded-[6px] border border-[var(--border)] bg-[var(--raised)] px-1.5 py-0.5 text-[10.5px] font-medium tabular-nums text-[var(--text2)]"
+            className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-[6px] border border-[var(--border)] bg-[var(--raised)] px-1.5 py-0.5 text-[10.5px] font-medium tabular-nums text-[var(--text2)]"
           >
-            <Cpu className="h-3 w-3 text-[var(--accent-light)]" />
+            <Cpu className="h-3 w-3 shrink-0 text-[var(--accent-light)]" />
             {formatGpuBadge(gpu)}
           </span>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close render queue"
-            className="inline-flex h-6 w-6 items-center justify-center rounded-[6px] text-[var(--muted)] transition-colors hover:bg-[var(--raised)] hover:text-[var(--text)]"
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
+          {mode !== "dock" && (
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close render queue"
+              className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[6px] text-[var(--muted)] transition-colors hover:bg-[var(--raised)] hover:text-[var(--text)]"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
         </div>
       </header>
 
-      <div className="flex items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--surface)]/40 px-3 py-1.5">
-        <div className="flex items-center gap-1.5">
+      <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-[var(--border)] bg-[var(--surface)]/40 px-3 py-2">
+        <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
             onClick={onPickAndEnqueue}
-            className="inline-flex h-7 items-center gap-1 rounded-[7px] bg-[var(--accent)] px-2.5 text-[11px] font-semibold text-white transition-colors hover:bg-[var(--accent-hover)]"
+            className="inline-flex min-h-[30px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[7px] bg-[var(--accent)] px-2.5 py-1 text-[11px] font-semibold text-white transition-colors hover:bg-[var(--accent-hover)]"
           >
-            <Plus className="h-3 w-3" />
+            <Plus className="h-3 w-3 shrink-0" />
             <span>Add Blur</span>
           </button>
 
           <button
             type="button"
             onClick={() => void onPickAndEnqueueTool({ kind: "smooth_frame" })}
-            className="inline-flex h-7 items-center gap-1 rounded-[7px] border border-[var(--accent-dim-border)] bg-[var(--accent-dim)] px-2 text-[11px] font-medium text-[var(--accent-light)] transition-opacity hover:opacity-90"
+            className="inline-flex min-h-[30px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[7px] border border-[var(--accent-dim-border)] bg-[var(--accent-dim)] px-2.5 py-1 text-[11px] font-medium text-[var(--accent-light)] transition-opacity hover:opacity-90"
           >
-            <Sparkles className="h-3 w-3" />
+            <Sparkles className="h-3 w-3 shrink-0" />
             <span>Add Smooth</span>
           </button>
 
           <button
             type="button"
             onClick={() => setToolsOpen((prev) => !prev)}
-            className={`inline-flex h-7 items-center gap-1 rounded-[7px] border px-2 text-[11px] font-medium transition-colors ${
+            className={`inline-flex min-h-[30px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[7px] border px-2.5 py-1 text-[11px] font-medium transition-colors ${
               toolsOpen
                 ? "border-[var(--accent-dim-border)] bg-[var(--accent-dim)] text-[var(--accent-light)]"
                 : "border-[var(--border)] bg-[var(--raised)] text-[var(--text2)] hover:border-[var(--border-strong)] hover:text-[var(--text)]"
             }`}
           >
-            <Sliders className="h-3 w-3" />
+            <Sliders className="h-3 w-3 shrink-0" />
             <span>FFmpeg Tools</span>
           </button>
         </div>
@@ -482,9 +493,9 @@ export function BatchQueueDrawer({
           <button
             type="button"
             onClick={onClearDone}
-            className="inline-flex h-7 items-center gap-1 rounded-[7px] border border-[var(--border)] bg-[var(--raised)] px-2 text-[11px] font-medium text-[var(--text2)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text)]"
+            className="inline-flex min-h-[30px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[7px] border border-[var(--border)] bg-[var(--raised)] px-2.5 py-1 text-[11px] font-medium text-[var(--text2)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text)]"
           >
-            <Trash2 className="h-3 w-3" />
+            <Trash2 className="h-3 w-3 shrink-0" />
             <span>Clear Done</span>
           </button>
         )}
@@ -492,7 +503,7 @@ export function BatchQueueDrawer({
 
       {toolsOpen && (
         <div className="border-b border-[var(--border)] bg-[var(--surface)]/60 p-2.5 text-[11px]">
-          <div className="mb-2 flex items-center gap-1">
+          <div className="mb-2 flex flex-wrap items-center gap-1">
             {(
               [
                 ["loudness", "LUFS", Volume2],
@@ -509,13 +520,13 @@ export function BatchQueueDrawer({
                   setToolTab(id);
                   setToolErr(null);
                 }}
-                className={`inline-flex flex-1 items-center justify-center gap-1 rounded-[6px] border py-1 text-[10.5px] font-medium transition-colors ${
+                className={`inline-flex flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-[6px] border px-2 py-1 text-[10.5px] font-medium transition-colors ${
                   toolTab === id
                     ? "border-[var(--accent-dim-border)] bg-[var(--accent-dim)] text-[var(--accent-light)]"
                     : "border-[var(--border)] bg-[var(--raised)] text-[var(--text2)]"
                 }`}
               >
-                <Icon className="h-3 w-3" />
+                <Icon className="h-3 w-3 shrink-0" />
                 <span>{label}</span>
               </button>
             ))}
@@ -790,7 +801,13 @@ export function BatchQueueDrawer({
         </div>
       )}
 
-      <div className="flex-1 space-y-1.5 overflow-y-auto p-2.5">
+      <div
+        className={
+          mode === "drawer"
+            ? "flex-1 content-start gap-2 overflow-y-auto p-3 grid grid-cols-1 md:grid-cols-2"
+            : "flex-1 space-y-2 overflow-y-auto p-2.5"
+        }
+      >
         {jobs.length === 0 ? (
           <p className="py-8 text-center text-xs text-[var(--muted)]">
             No jobs queued. Add Blur or open FFmpeg Tools to process sequentially.

@@ -1025,6 +1025,7 @@ mod tests {
             color_primaries: Some("bt709".into()),
             color_transfer: Some("bt709".into()),
             color_space: Some("bt709".into()),
+            color_range: Some("tv".into()),
             pix_fmt: Some("yuv420p".into()),
             file_size_bytes: Some(22_500_000),
         }

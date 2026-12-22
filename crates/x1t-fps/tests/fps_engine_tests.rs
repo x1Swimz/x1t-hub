@@ -14,7 +14,7 @@ use x1t_fps::patcher::{
 };
 use x1t_fps::prober::probe_direct;
 use x1t_fps::profiles::evaluate_readiness;
-use x1t_fps::strategies::{build_ffmpeg_args, get_strategy};
+use x1t_fps::strategies::{build_ffmpeg_args, build_haze_nvenc_ffmpeg_args, get_strategy};
 use x1t_fps::v4::{execute_v4, patch_video_track_timescale, MethodV4Config};
 use x1t_fps::verifier::{
     verify_atom_structure, verify_mobile_compatibility_bytes, verify_offsets_bytes,
@@ -708,7 +708,8 @@ fn haze_variant_builds_clean_faststart_and_strips_btrt() {
     let (tbl_ok, tbl_msg) = verify_sample_tables_bytes(&bytes);
     assert!(tbl_ok, "haze sample tables invalid: {tbl_msg:?}");
 
-    // Also test end-to-end via patcher::patch with strategy "x1t-haze"
+    // Verify end-to-end direct container patch without FFmpeg
+    let out2 = dir.path().join("src_btrt_haze.mp4");
     let mut req = PatchRequest::with_defaults(
         src.clone(),
         dir.path().to_path_buf(),
@@ -717,10 +718,22 @@ fn haze_variant_builds_clean_faststart_and_strips_btrt() {
     );
     req.verify_after = true;
     req.overwrite = true;
-    assert_eq!(output_base_for(&req), dir.path().join("src_btrt_haze.mp4"));
-    let res = patch(&req, None, |_| {}, None, None).expect("patch x1t-haze");
-    assert!(res.output.is_file());
-    verify_haze_output(&src, &res.output, HAZE_TAG).expect("verify patched haze");
+    assert_eq!(output_base_for(&req), out2);
+    let res = patch(&req, None, |_| {}, None, None).expect("x1t-haze direct patch without ffmpeg");
+    assert_eq!(res.output, out2);
+    verify_haze_output(&src, &out2, HAZE_TAG).expect("verify direct haze");
+
+    // Verify zilem direct container patch without FFmpeg (ZilemVariant::V1)
+    let mut zreq = PatchRequest::with_defaults(
+        src.clone(),
+        dir.path().to_path_buf(),
+        60_000,
+        "zilem".into(),
+    );
+    zreq.verify_after = true;
+    zreq.overwrite = true;
+    let zres = patch(&zreq, None, |_| {}, None, None).expect("zilem direct patch without ffmpeg");
+    assert!(zres.output.is_file());
 }
 
 #[test]
@@ -824,13 +837,111 @@ fn haze_patches_interleaved_varying_size_audio_tail_in_place() {
     assert!(tbl_ok, "sample tables invalid: {tbl_msg:?}");
 
     let top = parse_raw_atoms(&out_bytes, 0, None);
-    assert_eq!(top[3].size - top[3].header_size, mdat_payload.len());
+    let out_mdat = &out_bytes[top[3].start + top[3].header_size..top[3].start + top[3].size];
+    assert_eq!(out_mdat, mdat_payload.as_slice());
+}
+
+#[test]
+fn haze_strategy_builds_quality_x264_ffmpeg_args() {
+    let haze = get_strategy("x1t-haze").expect("x1t-haze strategy");
+    assert!(haze.direct);
+    assert_eq!(haze.label, "X1T Haze");
+
+    let req = PatchRequest::with_defaults(
+        PathBuf::from("input.mp4"),
+        PathBuf::from("out"),
+        60_000,
+        "x1t-haze".into(),
+    );
+    let out = Path::new("out/haze-enc.mp4");
+    let mut info = VideoInfo {
+        path: PathBuf::from("input.mp4"),
+        codec: "h264".into(),
+        width: 1080,
+        height: 1920,
+        avg_fps: 60.0,
+        r_fps: 60.0,
+        duration_s: 10.0,
+        timescale: 60_000,
+        nb_frames: Some(600),
+        has_audio: true,
+        stream_count: 2,
+        audio_codec: Some("aac".into()),
+        bit_rate: Some(16_000_000),
+        audio_sample_rate: Some(48_000),
+        audio_channels: Some(2),
+        format_name: Some("mov,mp4,m4a,3gp,3g2,mj2".into()),
+        color_primaries: Some("bt709".into()),
+        color_transfer: Some("bt709".into()),
+        color_space: Some("bt709".into()),
+        color_range: Some("tv".into()),
+        pix_fmt: Some("yuv420p".into()),
+        file_size_bytes: Some(20_000_000),
+    };
+
+    let args = build_ffmpeg_args(haze, &req, &info, out).expect("haze tv args");
+    let has_pair =
+        |list: &[String], k: &str, v: &str| list.windows(2).any(|w| w[0] == k && w[1] == v);
+    for (k, v) in [
+        (
+            "-vf",
+            "scale=trunc(iw/2)*2:trunc(ih/2)*2,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,setsar=1",
+        ),
+        ("-c:v", "libx264"),
+        ("-preset", "faster"),
+        ("-crf", "9"),
+        ("-maxrate", "50M"),
+        ("-bufsize", "78M"),
+        ("-profile:v", "high"),
+        ("-level:v", "4.2"),
+        ("-pix_fmt", "yuv420p"),
+        ("-g", "250"),
+        ("-bf", "3"),
+        ("-r", "60"),
+        ("-fps_mode", "cfr"),
+        ("-color_primaries", "bt709"),
+        ("-color_trc", "bt709"),
+        ("-colorspace", "bt709"),
+        ("-color_range", "tv"),
+        ("-bsf:v", "filter_units=remove_types=6"),
+        ("-c:a", "aac"),
+        ("-b:a", "164k"),
+        ("-ar", "48000"),
+        ("-ac", "2"),
+        ("-movflags", "+faststart"),
+    ] {
+        assert!(has_pair(&args, k, v), "missing {k} {v} in {args:?}");
+    }
+    assert!(!args.iter().any(|a| a == "-af" || a.contains("loudnorm")));
+
+    info.color_range = Some("pc".into());
+    let pc_args = build_ffmpeg_args(haze, &req, &info, out).expect("haze pc args");
+    assert!(has_pair(
+        &pc_args,
+        "-vf",
+        "scale=trunc(iw/2)*2:trunc(ih/2)*2:in_range=pc:out_range=tv:out_color_matrix=bt709,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,setsar=1"
+    ));
+
+    info.color_range = None;
+    info.pix_fmt = Some("yuvj420p".into());
+    let yuvj_args = build_ffmpeg_args(haze, &req, &info, out).expect("haze yuvj args");
+    assert!(has_pair(
+        &yuvj_args,
+        "-vf",
+        "scale=trunc(iw/2)*2:trunc(ih/2)*2:in_range=pc:out_range=tv:out_color_matrix=bt709,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,setsar=1"
+    ));
+
+    info.has_audio = false;
+    let no_audio = build_ffmpeg_args(haze, &req, &info, out).expect("haze no-audio args");
+    assert!(no_audio.iter().any(|a| a == "-an"));
+    assert!(!no_audio.iter().any(|a| a == "-c:a"));
 }
 
 #[test]
 fn zilem_strategy_builds_quality_x264_ffmpeg_args() {
     let zilem = get_strategy("zilem").expect("zilem strategy");
-    assert!(!zilem.direct);
+    assert!(zilem.direct);
+    assert_eq!(zilem.label, "X1T Zilem");
     assert!(get_strategy("zilem-mobile").expect("zilem-mobile").direct);
     assert!(get_strategy("zilem-v3").expect("zilem-v3").direct);
 
@@ -862,6 +973,7 @@ fn zilem_strategy_builds_quality_x264_ffmpeg_args() {
         color_primaries: Some("bt709".into()),
         color_transfer: Some("bt709".into()),
         color_space: Some("bt709".into()),
+        color_range: Some("tv".into()),
         pix_fmt: Some("yuv420p".into()),
         file_size_bytes: Some(10_000_000),
     };
@@ -903,4 +1015,64 @@ fn zilem_strategy_builds_quality_x264_ffmpeg_args() {
     let no_audio_args = build_ffmpeg_args(zilem, &req, &info, out).expect("zilem no-audio args");
     assert!(no_audio_args.iter().any(|a| a == "-an"));
     assert!(!no_audio_args.iter().any(|a| a == "-af"));
+}
+
+#[test]
+fn haze_nvenc_args_include_gpu_encoder_and_color_tags() {
+    let req = PatchRequest::with_defaults(
+        PathBuf::from("input.mp4"),
+        PathBuf::from("out"),
+        60_000,
+        "x1t-haze".into(),
+    );
+    let out = Path::new("out/haze-nvenc.mp4");
+    let mut info = VideoInfo {
+        path: PathBuf::from("input.mp4"),
+        codec: "h264".into(),
+        width: 1080,
+        height: 1920,
+        avg_fps: 60.0,
+        r_fps: 60.0,
+        duration_s: 10.0,
+        timescale: 60_000,
+        nb_frames: Some(600),
+        has_audio: true,
+        stream_count: 2,
+        audio_codec: Some("aac".into()),
+        bit_rate: Some(16_000_000),
+        audio_sample_rate: Some(48_000),
+        audio_channels: Some(2),
+        format_name: Some("mov,mp4,m4a,3gp,3g2,mj2".into()),
+        color_primaries: Some("bt709".into()),
+        color_transfer: Some("bt709".into()),
+        color_space: Some("bt709".into()),
+        color_range: Some("tv".into()),
+        pix_fmt: Some("yuv420p".into()),
+        file_size_bytes: Some(20_000_000),
+    };
+
+    let args = build_haze_nvenc_ffmpeg_args(&req, &info, out).expect("haze nvenc args");
+    let has_pair =
+        |list: &[String], k: &str, v: &str| list.windows(2).any(|w| w[0] == k && w[1] == v);
+    for (k, v) in [
+        ("-c:v", "h264_nvenc"),
+        ("-preset", "p4"),
+        ("-rc", "vbr"),
+        ("-cq", "14"),
+        ("-b:v", "0"),
+        ("-maxrate", "50M"),
+        ("-bufsize", "78M"),
+        ("-color_primaries", "bt709"),
+        ("-color_trc", "bt709"),
+        ("-colorspace", "bt709"),
+        ("-color_range", "tv"),
+        ("-bsf:v", "filter_units=remove_types=6"),
+        ("-progress", "pipe:1"),
+    ] {
+        assert!(has_pair(&args, k, v), "missing {k} {v} in {args:?}");
+    }
+
+    info.has_audio = false;
+    let no_audio = build_haze_nvenc_ffmpeg_args(&req, &info, out).expect("haze nvenc no audio");
+    assert!(no_audio.iter().any(|a| a == "-an"));
 }

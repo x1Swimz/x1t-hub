@@ -1,6 +1,6 @@
 [package]
 name = "x1t-hub"
-version = "1.8.5"
+version = "2.0.0"
 description = "X1T Hub - Downloader, TikTok Checker, FPS Patcher, Overlay"
 edition = "2021"
 default-run = "x1t-hub"
@@ -25,18 +25,18 @@ serde_json = "1"
 uuid = { version = "1", features = ["v4"] }
 ureq = { version = "2.12", default-features = false, features = ["tls"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
-sha2 = "0.10"
 base64 = "0.22"
-ed25519-compact = { version = "2.4", default-features = false, features = ["std"] }
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 x1t-blur = { path = "../crates/x1t-blur", features = ["native-ort"] }
 x1t-smooth = { path = "../crates/x1t-smooth", features = ["native-ort"] }
-tauri = { version = "2", features = ["tray-icon"] }
 arboard = { version = "3.7", default-features = false }
 drag = "2.1"
 tauri-plugin-single-instance = "2"
 tauri-plugin-updater = "2"
 notify = "6"
+
+[dev-dependencies]
+proptest = "1"
 
 [profile.dev]
 debug = "line-tables-only"

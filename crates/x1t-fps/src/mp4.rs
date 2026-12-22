@@ -9,9 +9,7 @@ pub struct Frac {
     pub den: i128,
 }
 
-fn gcd_i128(mut a: i128, mut b: i128) -> i128 {
-    a = a.abs();
-    b = b.abs();
+fn gcd_u128(mut a: u128, mut b: u128) -> u128 {
     while b != 0 {
         let t = a % b;
         a = b;
@@ -29,11 +27,26 @@ impl Frac {
         if den == 0 {
             return Err(X1tError::FileOrPatch("zero denominator in fraction".into()));
         }
-        let g = gcd_i128(num, den);
-        let sign = if den < 0 { -1 } else { 1 };
+        let g = gcd_u128(num.unsigned_abs(), den.unsigned_abs());
+        let den_mag = den.unsigned_abs() / g;
+        let num_mag = num.unsigned_abs() / g;
+        let neg = (num < 0) ^ (den < 0);
+        let red_den = i128::try_from(den_mag)
+            .map_err(|_| X1tError::FileOrPatch("fraction overflow".into()))?;
+        let red_num = if neg {
+            if num_mag == (i128::MAX as u128) + 1 {
+                i128::MIN
+            } else {
+                -(i128::try_from(num_mag)
+                    .map_err(|_| X1tError::FileOrPatch("fraction overflow".into()))?)
+            }
+        } else {
+            i128::try_from(num_mag)
+                .map_err(|_| X1tError::FileOrPatch("fraction overflow".into()))?
+        };
         Ok(Self {
-            num: (num * sign) / g,
-            den: (den * sign) / g,
+            num: red_num,
+            den: red_den,
         })
     }
 
@@ -68,23 +81,45 @@ impl Frac {
     }
 
     pub fn checked_mul(self, other: Self) -> Result<Self> {
-        let g1 = gcd_i128(self.num, other.den);
-        let g2 = gcd_i128(other.num, self.den);
-        let num = (self.num / g1)
-            .checked_mul(other.num / g2)
+        let g1 = gcd_u128(self.num.unsigned_abs(), other.den.unsigned_abs());
+        let g2 = gcd_u128(other.num.unsigned_abs(), self.den.unsigned_abs());
+        let n1 = (self.num.unsigned_abs() / g1)
+            .checked_mul(other.num.unsigned_abs() / g2)
             .ok_or_else(|| X1tError::FileOrPatch("fraction overflow".into()))?;
-        let den = (self.den / g2)
-            .checked_mul(other.den / g1)
+        let d1 = (self.den.unsigned_abs() / g2)
+            .checked_mul(other.den.unsigned_abs() / g1)
             .ok_or_else(|| X1tError::FileOrPatch("fraction overflow".into()))?;
+        let neg = (self.num < 0) ^ (other.num < 0) ^ (self.den < 0) ^ (other.den < 0);
+        let den =
+            i128::try_from(d1).map_err(|_| X1tError::FileOrPatch("fraction overflow".into()))?;
+        let num = if neg {
+            if n1 == (i128::MAX as u128) + 1 {
+                i128::MIN
+            } else {
+                -(i128::try_from(n1)
+                    .map_err(|_| X1tError::FileOrPatch("fraction overflow".into()))?)
+            }
+        } else {
+            i128::try_from(n1).map_err(|_| X1tError::FileOrPatch("fraction overflow".into()))?
+        };
         Self::new(num, den)
     }
 
     /// Round half-up matching Python `int(exact + Fraction(1, 2))` for >= 0 and `-int(-exact + Fraction(1, 2))` for < 0.
+    /// Computed via quotient/remainder on `u128` to avoid overflow for large `|num|` or `den`.
     pub fn round_half_up(self) -> i128 {
-        if self.num >= 0 {
-            (2 * self.num + self.den) / (2 * self.den)
+        let q = self.num / self.den;
+        let rem_abs = (self.num % self.den).unsigned_abs();
+        let den_abs = self.den.unsigned_abs();
+        let half_up = rem_abs >= (den_abs / 2) + (den_abs % 2);
+        if half_up {
+            if (self.num < 0) ^ (self.den < 0) {
+                q - 1
+            } else {
+                q + 1
+            }
         } else {
-            -((2 * (-self.num) + self.den) / (2 * self.den))
+            q
         }
     }
 }

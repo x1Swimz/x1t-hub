@@ -4,29 +4,33 @@
 
 ---
 
-## 1. `x1t-haze` (`crates/x1t-fps/src/zilem.rs`)
+## 1. `x1t-haze` (`crates/x1t-fps/src/strategies.rs`, `patcher.rs`, `zilem.rs`)
 
+- **Pipeline:** Direct container-only (`direct: true`, default preset — ไม่เข้ารหัสใหม่)
+  - Patch ตรงผ่าน `build_haze` (`zilem.rs`): สร้างคอนเทนเนอร์ faststart single-mdat + clean audio tail (ไม่เขียน `TAIL_FRAME` ทับ sample เสียงท้าย และไม่รัน FFmpeg re-encode)
+  - ฟังก์ชัน `build_ffmpeg_args("x1t-haze")` / `build_haze_nvenc_ffmpeg_args` ใน `strategies.rs` ยังคงอยู่เป็น helper แต่ไม่ถูกเรียกใน `patch()` แล้ว
+  - เช่นเดียวกับ `zilem` (`direct: true`, label `"X1T Zilem"`, primary box) ที่ patch ตรงผ่าน `build_zilem(..., ZilemVariant::V1, ...)` โดยไม่เข้ารหัสใหม่ ส่วน `zilem-mobile` (`ZilemVariant::Tail`) ย้ายไปอยู่ใน dropdown `EXTRA_STRATEGIES`
 - **Tag / Constant:**
   - `HAZE_TAG = "X1T Hub | x1t-haze"` (`zilem.rs:16`)
-  - `TAIL_FRAME` (15 bytes) และ `TAIL_REPLACED_SAMPLES = 4` (`zilem.rs:25-28`)
   - `COPY_CHUNK = 1024 * 1024` (1 MB streaming buffer, `zilem.rs:32`)
-- **เงื่อนไขอินพุต (`build_haze`, `zilem.rs:2153-2225`):**
+  - `TAIL_FRAME` / `TAIL_REPLACED_SAMPLES = 4` (`zilem.rs:25-28`) ยังเก็บไว้สำหรับ `zilem-mobile` (`ZilemVariant::Tail`) เท่านั้น
+- **เงื่อนไขอินพุต (`build_haze`, `zilem.rs`):**
   - ปฏิเสธการเขียนทับไฟล์ต้นฉบับ (`canonicalize(src) == canonicalize(out)`)
   - ต้องมี `mdat` box เพียง 1 ก้อน (`mdats.len() == 1`)
-  - ต้องมีทั้ง video track (`vide`) และ audio track (`soun`)
-  - ตรวจ `last_audio_sample_spans(&audio)` ให้ sample ท้ายสุดอยู่ภายในช่วง `mdat` จริง
-- **โครงสร้าง Output Layout (`zilem.rs:2232-2395`):**
+  - ต้องมีทั้ง video track (`vide`) และ audio track (`soun`, AAC-LC 48 kHz stereo)
+- **โครงสร้าง Output Layout (`zilem.rs`):**
   - บังคับ top-level layout เป็น `ftyp -> moov -> free (8 bytes) -> mdat` (faststart single-mdat)
   - Rescale movie timescale ใน `moov` เป็น `1000` (`rescale_movie_timescale(&mut moov, 1000)`)
   - ลบ `btrt` box ออกจาก `stsd` ของทั้ง `vide` และ `soun`
   - ลบ `udta` เดิม แล้วใส่ metadata ของ Haze (`build_haze_metadata(tag)`)
   - คำนวณ offset shift (`delta = new_mdat_data_offset - src_mdat_data_offset`) วน converge สูงสุด 4 รอบ แล้วเขียน `stco`/`co64` ใหม่
-  - Copy payload จาก `src_mdat` แบบ streaming ทีละ 1 MB (เช็ก `AtomicBool` cancel ทุก chunk) แล้ว patch เฉพาะ audio tail sample 4 ตัวสุดท้ายด้วย `TAIL_FRAME` + zero-padding (`max_pad`), ไม่แตะ sample วิดีโอ
-- **การตรวจยืนยัน (`verify_haze_output`, `zilem.rs:2425-2460+`):**
+  - Copy payload จาก `src_mdat` แบบ streaming ทีละ 1 MB (เช็ก `AtomicBool` cancel ทุก chunk) โดยไม่แก้ไข sample วิดีโอหรือเสียง
+- **การตรวจยืนยัน (`verify_haze_output`, `zilem.rs`):**
   - ตรวจ top-level box types ต้องตรง `[ftyp, moov, free, mdat]`
   - `free` box ต้องขนาด `8` bytes
   - `mdat` payload length ต้องเท่ากับต้นฉบับ
-  - `mvhd` timescale ต้องเท่ากับ `1000`
+  - `mvhd` timescale ต้องเท่ากับ `1000`, `meta/hdlr` zeroed, `©too` ตรง `tag`, ไม่มี `btrt`
+  - ตรวจขนาด audio tail 4 sample ท้ายและ bytes ท้ายสุดของ `mdat` (สูงสุด `65,536` bytes) ต้องตรงกับต้นฉบับ 100%
 
 ---
 

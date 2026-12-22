@@ -1,12 +1,12 @@
-use crate::credits::{self, CreditService};
 use crate::ud::{self, CREATE_NO_WINDOW};
+use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager};
 use x1t_core::fps_types::{
     FpsPatchResponse, PatchFileEntry, PatchRequest, VALID_PROFILES, VALID_STRATEGIES,
@@ -196,6 +196,13 @@ pub fn build_patch_request_from_settings(
     )
 }
 
+#[derive(Clone, Serialize)]
+struct FpsProgressPayload {
+    path: String,
+    percent: f32,
+    stage: String,
+}
+
 pub fn run_patch_in_process(
     app: Option<&AppHandle>,
     req: &PatchRequest,
@@ -203,8 +210,51 @@ pub fn run_patch_in_process(
 ) -> Result<Value, String> {
     let ff_dir = resolve_ffmpeg_dir(app, settings);
     let ff_paths = x1t_fps::locate_ffmpeg_paths(ff_dir.as_deref());
-    let result = x1t_fps::patch_with_staging(req, ff_paths.as_ref(), |_| {}, None, None)
-        .map_err(|e| e.to_string())?;
+    let src_path = req.src.to_string_lossy().into_owned();
+    let mut current_stage = String::from("Preparing");
+    let mut last_emit = Instant::now() - Duration::from_secs(1);
+    let mut last_pct: f32 = -1.0;
+
+    let result = x1t_fps::patch_with_staging(
+        req,
+        ff_paths.as_ref(),
+        |ev| match ev {
+            x1t_fps::PatchEvent::Log { message, .. } => {
+                if message.contains("h264_nvenc") && !message.contains("falling back") {
+                    current_stage = "GPU NVENC".to_string();
+                } else if message.contains("libx264") {
+                    current_stage = "CPU x264".to_string();
+                } else if message.contains("Executing ") {
+                    current_stage = "Patching MP4".to_string();
+                }
+            }
+            x1t_fps::PatchEvent::Progress(frac) => {
+                let Some(handle) = app else {
+                    return;
+                };
+                let pct = (frac * 100.0).clamp(0.0, 100.0) as f32;
+                let now = Instant::now();
+                if pct >= 100.0
+                    || (pct - last_pct).abs() >= 1.0
+                    || now.duration_since(last_emit) >= Duration::from_millis(100)
+                {
+                    last_pct = pct;
+                    last_emit = now;
+                    let _ = handle.emit(
+                        "x1t:fps-progress",
+                        FpsProgressPayload {
+                            path: src_path.clone(),
+                            percent: pct,
+                            stage: current_stage.clone(),
+                        },
+                    );
+                }
+            }
+        },
+        None,
+        None,
+    )
+    .map_err(|e| e.to_string())?;
     let resp = FpsPatchResponse {
         ok: true,
         command: "patch".into(),
@@ -581,24 +631,6 @@ impl WatcherManager {
                                 continue;
                             }
                         };
-                        let credits = app_handle.state::<CreditService>().inner().clone();
-                        let (reservation, _) = match credits
-                            .reserve(credits::WATCH_PATCH_COST, "watch folder patch")
-                        {
-                            Ok(value) => value,
-                            Err(err) => {
-                                let message = if err == credits::NO_CREDITS {
-                                    "Out of credits".to_string()
-                                } else {
-                                    err
-                                };
-                                let _ = app_handle.emit(
-                                    "fps://watch-event",
-                                    json!({ "kind": "error", "path": src_str, "error": message }),
-                                );
-                                continue;
-                            }
-                        };
                         let _ = app_handle.emit(
                             "fps://watch-event",
                             json!({ "kind": "patching", "path": src_str }),
@@ -631,7 +663,6 @@ impl WatcherManager {
                                         );
                                     }
                                 } else {
-                                    credits.refund(&reservation);
                                     let err = res
                                         .get("files")
                                         .and_then(Value::as_array)
@@ -647,7 +678,6 @@ impl WatcherManager {
                                 }
                             }
                             Err(err) => {
-                                credits.refund(&reservation);
                                 let _ = app_handle.emit(
                                     "fps://watch-event",
                                     json!({ "kind": "error", "path": src_str, "error": err }),

@@ -353,27 +353,38 @@ export function OverlayTab({
   const hotkeysSummary = cfg.hotkey_toggle;
 
   return (
-    <div className="mx-auto max-w-[1560px] space-y-5 p-4 sm:p-6 xl:px-8">
-      <header className="flex flex-wrap items-start justify-between gap-3 sm:items-end">
+    <div className="mx-auto max-w-[1560px] space-y-5 p-[var(--x1t-pad)]">
+      <header className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--border)] pb-4 sm:items-end">
         <div className="min-w-0">
-          <h1 className="text-xl font-semibold tracking-tight text-[var(--text)]">{t.title}</h1>
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="text-xl font-semibold tracking-tight text-[var(--text)]">{t.title}</h1>
+            <span className="rounded-[6px] border border-[var(--border)] bg-[var(--raised)] px-2 py-0.5 text-[11px] font-medium text-[var(--text2)]">
+              NVML Monitor
+            </span>
+          </div>
           <p className="mt-1 text-sm text-[var(--muted)]">{t.sub}</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <span className="inline-flex h-9 items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface)] px-3.5 text-xs font-semibold">
+          <span
+            className={`inline-flex h-9 items-center gap-2 rounded-full border px-3.5 text-xs font-semibold ${
+              running
+                ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-300"
+                : "border-[var(--border)] bg-[var(--surface)] text-[var(--text2)]"
+            }`}
+          >
             <span
               className={`h-2 w-2 rounded-full ${
                 running ? "bg-[var(--success)]" : "bg-[var(--muted)]"
               }`}
             />
-            <Activity className="h-3.5 w-3.5 text-[var(--muted)]" />
+            <Activity className="h-3.5 w-3.5" />
             {running ? t.running : t.stopped}
           </span>
           <button
             type="button"
             disabled={running || busy}
             onClick={() => launch(false)}
-            className="prism-btn-primary inline-flex h-9 items-center gap-1.5 rounded-[10px] bg-[var(--accent)] px-4 text-xs font-semibold text-white transition duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] hover:bg-[var(--accent-hover)] active:scale-[0.98] disabled:opacity-45"
+            className="prism-btn-primary x1t-cta x1t-press inline-flex h-9 items-center gap-1.5 rounded-[10px] bg-[var(--accent)] px-4 text-xs font-semibold text-white transition-[background-color,transform] duration-150 ease-[var(--ease-out)] hover:bg-[var(--accent-hover)] disabled:opacity-45"
           >
             <Play className="h-3.5 w-3.5" />
             {t.start}
@@ -428,31 +439,35 @@ export function OverlayTab({
         </div>
       )}
 
-      <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_320px] xl:grid-cols-[minmax(0,1fr)_360px] 2xl:grid-cols-[minmax(0,1fr)_400px] xl:gap-6">
+      <div className="x1t-cq-overlay-grid">
         <div className="min-w-0 space-y-4">
           {/* Live OSD Preview */}
-          <section className="rounded-[14px] border border-[var(--border)] bg-[var(--surface)] p-4">
-            <div className="mb-2.5 flex items-center justify-between text-xs">
-              <span className="font-semibold text-[var(--text2)]">{t.preview}</span>
+          <section className="overflow-hidden rounded-[14px] border border-[var(--border)] bg-[var(--surface)]">
+            <div className="flex items-center justify-between border-b border-[var(--border)] px-4 py-2.5 text-xs">
+              <span className="font-semibold text-[var(--text)]">{t.preview}</span>
               <span className="font-mono text-[0.6875rem] tabular-nums text-[var(--muted)]">
                 {cfg.anchor} · {cfg.pos_x},{cfg.pos_y}
               </span>
             </div>
             <div
-              className={`flex h-44 lg:h-52 xl:h-56 w-full overflow-hidden rounded-[10px] border border-[var(--border)] bg-gradient-to-br from-[#0e111a] via-[#131722] to-[#0a0c12] p-3 ${previewAlign(cfg.anchor)}`}
+              className={`x1t-checkerboard relative flex h-48 lg:h-56 xl:h-64 w-full overflow-hidden bg-[#0F0F14] p-3.5 ${previewAlign(cfg.anchor)}`}
             >
+              <div className="pointer-events-none absolute inset-0 flex items-center justify-center opacity-15">
+                <div className="h-6 w-px bg-white" />
+                <div className="absolute h-px w-6 bg-white" />
+              </div>
               <div
                 style={{
                   backgroundColor:
                     cfg.bg === "solid"
                       ? "#08080c"
                       : cfg.bg === "translucent"
-                        ? "rgba(8, 8, 12, 0.85)"
+                        ? "rgba(11, 11, 13, 0.85)"
                         : "transparent",
                   color: `#${cfg.text_color}`,
                   fontSize: `${Math.min(20, Math.max(11, Math.round(cfg.font_size * 0.82)))}px`,
                 }}
-                className="max-w-full overflow-x-auto rounded-md px-2.5 py-1.5 font-mono leading-snug tabular-nums transition-[background-color,color] duration-150 ease-[var(--ease-out)]"
+                className="relative max-w-full overflow-x-auto rounded-[8px] border border-white/[0.08] px-3 py-1.5 font-mono leading-snug tabular-nums transition-[background-color,color] duration-150 ease-[var(--ease-out)]"
               >
                 {lines.map((line, i) => (
                   <div key={i} className="whitespace-pre">
@@ -464,7 +479,7 @@ export function OverlayTab({
           </section>
 
           {/* Anchor & Style */}
-          <section className="grid gap-4 rounded-[14px] border border-[var(--border)] bg-[var(--surface)] p-4 sm:grid-cols-[200px_1fr] xl:grid-cols-[224px_1fr] xl:gap-5">
+          <section className="x1t-cq-overlay-anchor rounded-[14px] border border-[var(--border)] bg-[var(--surface)] p-4">
             <div>
               <div className="mb-2 text-xs font-semibold text-[var(--text2)]">{t.anchor}</div>
               <div className="grid grid-cols-3 gap-1.5 rounded-[10px] border border-[var(--border)] bg-[var(--raised)] p-1.5">
@@ -524,8 +539,8 @@ export function OverlayTab({
 
             <div className="min-w-0 space-y-3">
               <div className="text-xs font-semibold text-[var(--text2)]">{t.style}</div>
-              <div className="grid gap-3 sm:grid-cols-2">
-                <div>
+              <div className="x1t-cq-overlay-style-pair">
+                <div className="min-w-0">
                   <div className="mb-1 text-[0.6875rem] text-[var(--muted)]">{t.layout}</div>
                   <div className="grid grid-cols-2 gap-1.5">
                     {(["single", "multiline"] as const).map((l) => (
@@ -544,7 +559,7 @@ export function OverlayTab({
                     ))}
                   </div>
                 </div>
-                <div>
+                <div className="min-w-0">
                   <div className="mb-1 text-[0.6875rem] text-[var(--muted)]">{t.bg}</div>
                   <div className="flex flex-wrap gap-1.5">
                     {(["translucent", "solid", "none"] as const).map((b) => (
@@ -552,7 +567,7 @@ export function OverlayTab({
                         key={b}
                         type="button"
                         onClick={() => setCfg((c) => ({ ...c, bg: b }))}
-                        className={`h-8 flex-1 whitespace-nowrap rounded-[8px] border px-2.5 text-xs font-medium transition ${
+                        className={`h-8 min-w-0 whitespace-nowrap rounded-[8px] border px-2.5 text-xs font-medium transition ${
                           cfg.bg === b
                             ? "border-[var(--accent-dim-border)] bg-[var(--accent-dim)] text-[var(--accent-light)]"
                             : "border-[var(--border)] bg-[var(--raised)] text-[var(--text2)]"
@@ -565,7 +580,7 @@ export function OverlayTab({
                 </div>
               </div>
 
-              <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_auto]">
+              <div className="x1t-cq-overlay-font-pair">
                 <div className="min-w-0">
                   <div className="mb-1 flex justify-between text-[0.6875rem] text-[var(--muted)]">
                     <span>{t.fontSize}</span>
@@ -636,7 +651,7 @@ export function OverlayTab({
               </span>
             </button>
             {openMetrics && (
-              <div className="grid grid-cols-2 gap-2.5 border-t border-[var(--border)] p-4 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-6">
+              <div className="x1t-cq-overlay-metrics border-t border-[var(--border)] p-4">
                 {metricChecks.map(([key, label]) => (
                   <label
                     key={String(key)}
@@ -764,7 +779,7 @@ export function OverlayTab({
               type="button"
               disabled={busy}
               onClick={() => saveConfig(false)}
-              className="prism-btn-primary inline-flex h-10 w-full items-center justify-center gap-2 rounded-[10px] bg-[var(--accent)] text-xs font-semibold text-white transition duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] hover:bg-[var(--accent-hover)] active:scale-[0.98] disabled:opacity-50"
+              className="prism-btn-primary x1t-cta x1t-press inline-flex h-10 w-full items-center justify-center gap-2 rounded-[10px] bg-[var(--accent)] text-xs font-semibold text-white transition-[background-color,transform] duration-150 ease-[var(--ease-out)] hover:bg-[var(--accent-hover)] disabled:opacity-50"
             >
               <Save className="h-3.5 w-3.5" />
               {t.save}

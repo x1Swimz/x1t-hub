@@ -19,6 +19,8 @@ Frontend workspace tab (`src/features/smooth/SmoothFrameTab.tsx`, `fpsMath.ts`, 
 
 ## Changelog
 
+- [[2026-12-23-proptest-pool-vram-cache-and-cq-fix]] — Switched viewport-breakpoint grids to `.x1t-cq-*` container queries inside `.x1t-stage` for clean single-column stacking at un-maximized `1180x820`.
+- [[2026-12-19-ui-v2-interior-crimson-overhaul]] — Standardized studio header framing (`border-b`, `p-[var(--x1t-pad)]`), Crimson icon accent, and `x1t-cta` primary render button.
 - [[2026-12-18-phase2-ort-gpu-tensorrt-fp16]] — Added `gpu_pack_installed` / `ort_gpu_dir` status fields and **Install CUDA/TRT Pack** button calling `blur_install_gpu_pack`.
 - [[2026-12-18-round1-clippy-and-smooth-tab-memo]] — Wrapped `SmoothFrameTab` in `React.memo`, passed primitive `freeVramGb` from `page.tsx`, and extracted `LowVramBanner` and `RenderStatusLine`.
 - [[2026-12-17-smooth-frame-phase1-opt-and-vram-guard]] — Added non-blocking `< 2.0 GB` free VRAM warning banner reusing `batchQueue.gpu` telemetry.

@@ -21,37 +21,6 @@ Requirements: Windows 10 or 11, x64.
 
 The installer is per-user NSIS. It does not need administrator rights.
 
-## FPS credits
-
-Credits apply only to FPS Patcher.
-
-| Action | Cost |
-| --- | --- |
-| Manual patch | 1 credit |
-| Watch-folder auto-patch | 10 credits |
-
-Each Windows user gets 30 free credits per day. They reset at local midnight. Daily credits are spent before purchased credits, and purchased credits do not expire. A failed patch refunds its cost.
-
-When the balance reaches zero, the patch button opens the Top-Up dialog instead of starting `x1t-cli`.
-
-Set a different daily allowance with `X1T_FPS_DAILY_CREDITS` before launching the app.
-
-### Redeeming a key
-
-The Top-Up dialog lists the available packages and accepts a license key of the form `X1T1.<payload>.<signature>`. Keys are Ed25519-signed and tied to the vendor public key in `src-tauri/src/credits.rs`. A key can be redeemed once per machine; the redeemed ID is stored locally.
-
-Online checkout is not connected in this build. Keys are issued separately.
-
-For development, generate an Ed25519 keypair outside the repository, embed its public key in `VENDOR_PUBLIC_KEY`, and mint keys with the matching private seed:
-
-```
-X1T_CREDIT_SIGNING_KEY=<64 hex chars> node scripts/mint-credit-code.mjs [credits] [id]
-```
-
-Never commit private signing seeds. Unit tests in `src-tauri/src/credits.rs` use an ephemeral keypair generated at test runtime.
-
-Credits live in `%APPDATA%\com.x1t.hub\fps-credits.json`. The file is MAC-protected with the Windows `MachineGuid`, so copying it to another PC or reinstalling Windows resets purchased credits.
-
 ## Development
 
 Prerequisites:
@@ -98,15 +67,13 @@ npm run typecheck
 cargo test --manifest-path src-tauri/Cargo.toml
 ```
 
-Rust tests cover credit reset, spending order, refunds, signed-key redemption, and store tamper detection.
-
 ## Layout
 
 ```
 src/                 Next.js UI and feature tabs
-src-tauri/src/       Rust commands, watcher, credit store
+src-tauri/src/       Rust commands, watcher
 engine/              Python wrapper that dispatches to the tool CLIs
-scripts/             Sidecar assembly, key minting
+scripts/             Sidecar assembly
 sidecars/            Bundled executables (ignored by git)
 release/             Built installers
 ```

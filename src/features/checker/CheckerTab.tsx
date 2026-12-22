@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
   Check,
+  CheckCircle2,
   Clock,
   Copy,
   Download,
@@ -298,6 +299,7 @@ export function CheckerTab({ lang }: { lang: Lang }) {
   const [btLoading, setBtLoading] = useState(false);
   const [btError, setBtError] = useState<string | null>(null);
   const [btReport, setBtReport] = useState<BestTimesReport | null>(null);
+  const [selectedBtSlot, setSelectedBtSlot] = useState(0);
   const [btCopied, setBtCopied] = useState(false);
   const btCopiedTimerRef = useRef<number | null>(null);
 
@@ -470,10 +472,15 @@ export function CheckerTab({ lang }: { lang: Lang }) {
       : data?.information.region_name || "";
 
   return (
-    <div className="mx-auto max-w-[1520px] space-y-5 p-4 sm:p-6 xl:px-8">
-      <header className="flex flex-wrap items-start justify-between gap-3 sm:items-end">
+    <div className="mx-auto max-w-[1520px] space-y-5 p-[var(--x1t-pad)]">
+      <header className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--border)] pb-4 sm:items-end">
         <div className="min-w-0">
-          <h1 className="text-xl font-semibold tracking-tight text-[var(--text)]">{t.title}</h1>
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="text-xl font-semibold tracking-tight text-[var(--text)]">{t.title}</h1>
+            <span className="rounded-[6px] border border-[var(--border)] bg-[var(--raised)] px-2 py-0.5 text-[11px] font-medium text-[var(--text2)]">
+              H.264 Profile Audit
+            </span>
+          </div>
           <p className="mt-1 text-sm text-[var(--muted)]">{t.sub}</p>
         </div>
         <button
@@ -512,7 +519,7 @@ export function CheckerTab({ lang }: { lang: Lang }) {
         </div>
 
         {showOpts && (
-          <div className="x1t-enter grid origin-top gap-3 rounded-[14px] border border-[var(--border)] bg-[var(--surface)] p-4 sm:grid-cols-2 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_110px_100px] xl:grid-cols-[minmax(0,1.2fr)_minmax(0,1.2fr)_130px_110px]">
+          <div className="x1t-enter x1t-cq-checker-opts origin-top rounded-[14px] border border-[var(--border)] bg-[var(--surface)] p-4">
             <div className="min-w-0">
               <div className="mb-1 text-[0.6875rem] text-[var(--muted)]">{t.cookiesFile}</div>
               <div className="flex min-w-0 gap-1.5">
@@ -602,7 +609,49 @@ export function CheckerTab({ lang }: { lang: Lang }) {
 
       {data && (
         <div className="space-y-4">
-          <div className="grid gap-4 xl:grid-cols-[minmax(0,1.45fr)_minmax(340px,1fr)] xl:items-start">
+          {/* /ui-lab-inspired 3-card KPI Strip */}
+          <div className="x1t-cq-3">
+            <div className="x1t-card-interactive rounded-[12px] border border-[var(--border)] bg-[var(--surface)] p-4">
+              <div className="text-[11px] font-medium text-[var(--muted)]">{t.health}</div>
+              <div className="mt-1 text-2xl font-semibold tracking-tight tabular-nums text-[var(--text)]">
+                {data.health.score}
+                <span className="ml-0.5 text-xs font-normal text-[var(--muted)]">/100</span>
+              </div>
+              <div className="mt-1 text-xs text-[#E5384F]">
+                {GRADE_LABELS[lang][data.health.grade] || data.health.grade}
+              </div>
+            </div>
+            <div className="x1t-card-interactive rounded-[12px] border border-[var(--border)] bg-[var(--surface)] p-4">
+              <div className="text-[11px] font-medium text-[var(--muted)]">Shadowban Check</div>
+              <div className="mt-1.5 flex items-center gap-1.5 text-base font-semibold text-[var(--text)]">
+                {data.information.shadowban &&
+                /none|clear|no|clean|ok/i.test(data.information.shadowban) ? (
+                  <CheckCircle2 className="h-4 w-4 shrink-0 text-[var(--success)]" />
+                ) : (
+                  <ShieldAlert className="h-4 w-4 shrink-0 text-[#E5384F]" />
+                )}
+                <span className="truncate">
+                  {data.information.shadowban || "Unknown"}
+                </span>
+              </div>
+              <div className="mt-1 text-xs text-[var(--muted)]">
+                {data.health.issues.length === 0 ? t.noIssues : `${data.health.issues.length} issue(s)`}
+              </div>
+            </div>
+            <div className="x1t-card-interactive rounded-[12px] border border-[var(--border)] bg-[var(--surface)] p-4">
+              <div className="text-[11px] font-medium text-[var(--muted)]">Best Stream Tier</div>
+              <div className="mt-1.5 text-base font-semibold tabular-nums text-[var(--text)]">
+                {hevc ? `HEVC ${hevc.resolution}` : browser?.resolution || "-"}
+              </div>
+              <div className="mt-1 truncate text-xs tabular-nums text-[var(--muted)]">
+                {data.quality.vq_score != null
+                  ? `${t.vqScore}: ${data.quality.vq_score.toFixed(2)}`
+                  : `@${data.information.author.unique_id || "-"}`}
+              </div>
+            </div>
+          </div>
+
+          <div className="x1t-cq-checker-split">
             <section className="rounded-[14px] border border-[var(--border)] bg-[var(--surface)] p-4">
               <div className="flex flex-wrap items-start justify-between gap-4">
                 <div className="min-w-0 flex-1 space-y-1.5">
@@ -834,7 +883,7 @@ export function CheckerTab({ lang }: { lang: Lang }) {
             </section>
           </div>
 
-          <section className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+          <section className="x1t-cq-6">
             {stats.map(([label, val], idx) => (
               <div
                 key={String(label)}
@@ -972,25 +1021,103 @@ export function CheckerTab({ lang }: { lang: Lang }) {
                 {t.bestTimesEmpty}
               </div>
             ) : (
-              <ul className="space-y-1.5">
-                {btReport.slots.map((slot, idx) => {
-                  const hh = String(slot.hour).padStart(2, "0");
-                  const nextHh = String((slot.hour + 1) % 24).padStart(2, "0");
-                  return (
-                    <li
-                      key={`${slot.weekday}-${slot.hour}`}
-                      className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-[var(--border)] bg-[var(--raised)] px-3.5 py-2 text-xs"
+              (() => {
+                const maxEng = Math.max(
+                  0.01,
+                  ...btReport.slots.map((s) => s.avg_engagement)
+                );
+                const safeIdx = Math.min(selectedBtSlot, btReport.slots.length - 1);
+                const activeSlot = btReport.slots[safeIdx];
+                const actHh = String(activeSlot.hour).padStart(2, "0");
+                const actNextHh = String((activeSlot.hour + 1) % 24).padStart(2, "0");
+                return (
+                  <div className="space-y-3">
+                    <div
+                      className="grid items-end gap-2 rounded-[12px] border border-[var(--border)] bg-[var(--bg)] p-3 pt-4"
+                      style={{
+                        gridTemplateColumns: `repeat(${btReport.slots.length}, minmax(0, 1fr))`,
+                        height: 170,
+                      }}
                     >
+                      {btReport.slots.map((slot, idx) => {
+                        const hh = String(slot.hour).padStart(2, "0");
+                        const active = idx === safeIdx;
+                        const pct = Math.max(16, Math.round((slot.avg_engagement / maxEng) * 100));
+                        return (
+                          <button
+                            key={`${slot.weekday}-${slot.hour}`}
+                            type="button"
+                            onClick={() => setSelectedBtSlot(idx)}
+                            className="group flex h-full flex-col items-center justify-end gap-1.5"
+                          >
+                            <span
+                              className={`text-[10.5px] font-medium tabular-nums ${
+                                active
+                                  ? "text-[var(--text)]"
+                                  : "text-[var(--muted)] group-hover:text-[var(--text2)]"
+                              }`}
+                            >
+                              {slot.avg_engagement.toFixed(1)}%
+                            </span>
+                            <div
+                              className={`x1t-t-surface w-full rounded-t-[6px] border ${
+                                active
+                                  ? "border-[#E5384F] bg-[#E5384F]"
+                                  : "border-[var(--border)] bg-[var(--raised)] group-hover:bg-[var(--hover)]"
+                              }`}
+                              style={{ height: `${pct}%` }}
+                            />
+                            <span
+                              className={`truncate text-[10.5px] tabular-nums ${
+                                active ? "font-semibold text-[var(--text)]" : "text-[var(--muted)]"
+                              }`}
+                            >
+                              {slot.weekday.slice(0, 3)} {hh}h
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-[9px] border border-[#E5384F]/30 bg-[rgba(229,56,79,0.1)] px-3.5 py-2.5 text-xs">
                       <span className="font-semibold tabular-nums text-[var(--text)]">
-                        {idx + 1}. {slot.weekday} {hh}:00–{nextHh}:00 UTC+7
+                        #{safeIdx + 1} · {activeSlot.weekday} {actHh}:00–{actNextHh}:00 UTC+7
                       </span>
                       <span className="tabular-nums text-[var(--text2)]">
-                        {slot.avg_engagement.toFixed(2)}% avg · {slot.post_count} posts
+                        {activeSlot.avg_engagement.toFixed(2)}% avg · {activeSlot.post_count} posts
                       </span>
-                    </li>
-                  );
-                })}
-              </ul>
+                    </div>
+
+                    <ul className="space-y-1.5">
+                      {btReport.slots.map((slot, idx) => {
+                        const hh = String(slot.hour).padStart(2, "0");
+                        const nextHh = String((slot.hour + 1) % 24).padStart(2, "0");
+                        const active = idx === safeIdx;
+                        return (
+                          <li key={`row-${slot.weekday}-${slot.hour}`}>
+                            <button
+                              type="button"
+                              onClick={() => setSelectedBtSlot(idx)}
+                              className={`flex w-full flex-wrap items-center justify-between gap-2 rounded-[10px] border px-3.5 py-2 text-left text-xs transition-colors ${
+                                active
+                                  ? "border-[#E5384F]/45 bg-[rgba(229,56,79,0.14)]"
+                                  : "border-[var(--border)] bg-[var(--raised)] hover:border-[var(--border-strong)]"
+                              }`}
+                            >
+                              <span className="font-semibold tabular-nums text-[var(--text)]">
+                                {idx + 1}. {slot.weekday} {hh}:00–{nextHh}:00 UTC+7
+                              </span>
+                              <span className="tabular-nums text-[var(--text2)]">
+                                {slot.avg_engagement.toFixed(2)}% avg · {slot.post_count} posts
+                              </span>
+                            </button>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </div>
+                );
+              })()
             )}
             <div className="text-[0.6875rem] tabular-nums text-[var(--muted)]">
               {btReport.analyzed_videos} videos analysed · times in UTC+7 (Bangkok)

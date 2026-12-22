@@ -1,7 +1,6 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import dynamic from "next/dynamic";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -27,14 +26,6 @@ import { recordFpsPatchRun } from "@/features/hub/feedbackLoop";
 import { useHandoff } from "@/features/hub/handoff";
 import { getTauri, invoke, listen } from "@/lib/tauri";
 import type { Lang } from "@/lib/theme";
-import { CreditBadge } from "./credits/CreditBadge";
-import { useCredits } from "./credits/useCredits";
-import type { CreditStatus } from "./credits/types";
-
-const TopUpModal = dynamic(
-  () => import("./credits/TopUpModal").then((m) => m.TopUpModal),
-  { ssr: false }
-);
 
 type StrategyId =
   | "zilem-mobile"
@@ -90,12 +81,13 @@ interface QueueFile {
   score?: { score: number; status: string; checks?: ScoreCheck[] };
   output?: string | null;
   error?: string | null;
+  progress?: number;
+  stage?: string;
 }
 
 interface FpsPatchResponse {
   ok: boolean;
   files?: Array<{ input: string; ok: boolean; output: string | null; error: string | null }>;
-  credits?: CreditStatus;
 }
 
 interface HistoryRecord {
@@ -134,14 +126,14 @@ const PRIMARY_STRATEGIES: Array<{ id: StrategyId; label: string; descEn: string;
   {
     id: "x1t-haze",
     label: "X1T Haze",
-    descEn: "Faststart single-mdat container",
-    descTh: "คอนเทนเนอร์ Haze Faststart (ค่าเริ่มต้น)",
+    descEn: "Faststart container, clean audio tail (no re-encode)",
+    descTh: "คอนเทนเนอร์ faststart ไม่เข้ารหัสใหม่ (ค่าเริ่มต้น)",
   },
   {
-    id: "zilem-mobile",
+    id: "zilem",
     label: "X1T Zilem",
-    descEn: "Single-audio Zilem container",
-    descTh: "คอนเทนเนอร์ Zilem 1080p",
+    descEn: "Single-audio Zilem container (no re-encode)",
+    descTh: "คอนเทนเนอร์ Zilem ไม่เข้ารหัสใหม่",
   },
   {
     id: "x1t-bxd",
@@ -152,6 +144,7 @@ const PRIMARY_STRATEGIES: Array<{ id: StrategyId; label: string; descEn: string;
 ];
 
 const EXTRA_STRATEGIES: Array<{ id: StrategyId; label: string }> = [
+  { id: "zilem-mobile", label: "X1T Zilem Mobile (Tail Patch)" },
   { id: "zilem-v3", label: "X1T 1080p (Reference Zilem)" },
   { id: "tiktok-ts-remux", label: "X1T 720p (MPEG-TS copy)" },
   { id: "tiktok-ts-1080", label: "X1T 1080p Re-encode (MF TS)" },
@@ -241,7 +234,6 @@ const COPY = {
     rolledBack: "Rolled back",
     syncStudio: "Save defaults to Studio",
     synced: "Saved to FPS Patcher Studio config.",
-    noCredits: "Out of credits. Top up to keep patching.",
   },
   th: {
     title: "FPS Patcher Studio",
@@ -308,7 +300,6 @@ const COPY = {
     rolledBack: "ย้อนกลับแล้ว",
     syncStudio: "บันทึกเป็นค่าเริ่มต้นของ Studio",
     synced: "บันทึกการตั้งค่าลง FPS Patcher Studio แล้ว",
-    noCredits: "เครดิตหมด กรุณาเติมเครดิตเพื่อแพตช์ต่อ",
   },
 } as const;
 
@@ -346,17 +337,14 @@ export function FpsTab({ lang, active = true }: { lang: Lang; active?: boolean }
   const [showHistory, setShowHistory] = useState(false);
   const [history, setHistory] = useState<HistoryRecord[]>([]);
   const [notice, setNotice] = useState<string | null>(null);
-  const [topUpOpen, setTopUpOpen] = useState(false);
   const [openPreflight, setOpenPreflight] = useState(false);
   const [openOutput, setOpenOutput] = useState(false);
   const [openAutomation, setOpenAutomation] = useState(false);
-  const credits = useCredits(active);
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; item: QueueFile } | null>(null);
   const profileRef = useRef<PlatformProfileId>(profile);
   profileRef.current = profile;
 
   const isKnownStrategy = (val: string): val is StrategyId =>
-    val === "zilem" ||
     PRIMARY_STRATEGIES.some((s) => s.id === val) ||
     EXTRA_STRATEGIES.some((s) => s.id === val);
 
@@ -544,6 +532,29 @@ export function FpsTab({ lang, active = true }: { lang: Lang; active?: boolean }
   useEffect(() => {
     let unlisten: (() => void) | undefined;
     let cancelled = false;
+    listen<{ path: string; percent: number; stage?: string }>("x1t:fps-progress", (ev) => {
+      if (!ev?.path || !Number.isFinite(ev.percent)) return;
+      const pct = Math.max(0, Math.min(100, ev.percent));
+      setItems((prev) =>
+        prev.map((it) =>
+          it.path.toLowerCase() === ev.path.toLowerCase() && it.status === "patching"
+            ? { ...it, progress: pct, stage: ev.stage || it.stage }
+            : it
+        )
+      );
+    }).then((fn) => {
+      if (cancelled) fn();
+      else unlisten = fn;
+    });
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, []);
+
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    let cancelled = false;
     listen<WatchEventPayload>("fps://watch-event", (ev) => {
       if (!ev?.path) return;
       const fileName = ev.path.split(/[/\\]/).pop() || ev.path;
@@ -724,13 +735,6 @@ export function FpsTab({ lang, active = true }: { lang: Lang; active?: boolean }
 
   async function patchList(targets: QueueFile[]) {
     if (running || targets.length === 0) return;
-    const balance =
-      (credits.status?.daily_remaining ?? 0) + (credits.status?.purchased_credits ?? 0);
-    if (credits.status && balance < 1) {
-      setNotice(t.noCredits);
-      setTopUpOpen(true);
-      return;
-    }
     setRunning(true);
     setNotice(null);
     if (capBitrate) {
@@ -742,7 +746,9 @@ export function FpsTab({ lang, active = true }: { lang: Lang; active?: boolean }
     for (const target of targets) {
       setItems((prev) =>
         prev.map((it) =>
-          it.path === target.path ? { ...it, status: "patching", error: null } : it
+          it.path === target.path
+            ? { ...it, status: "patching", error: null, progress: 0, stage: undefined }
+            : it
         )
       );
       try {
@@ -765,7 +771,6 @@ export function FpsTab({ lang, active = true }: { lang: Lang; active?: boolean }
             scrubMetadata,
           },
         });
-        if (res.credits) credits.applyStatus(res.credits);
         const entry = res.files?.[0];
         if (entry?.ok) {
           recordFpsPatchRun({
@@ -786,23 +791,13 @@ export function FpsTab({ lang, active = true }: { lang: Lang; active?: boolean }
           prev.map((it) =>
             it.path === target.path
               ? entry?.ok
-                ? { ...it, status: "done", output: entry.output, error: null }
-                : { ...it, status: "error", error: entry?.error || "Patch failed" }
+                ? { ...it, status: "done", output: entry.output, error: null, progress: 100, stage: undefined }
+                : { ...it, status: "error", error: entry?.error || "Patch failed", progress: undefined, stage: undefined }
               : it
           )
         );
       } catch (err) {
         const msg = typeof err === "string" ? err : String(err);
-        if (msg === "NO_CREDITS") {
-          setItems((prev) =>
-            prev.map((it) =>
-              it.path === target.path ? { ...it, status: "queued", error: null } : it
-            )
-          );
-          setNotice(t.noCredits);
-          setTopUpOpen(true);
-          break;
-        }
         setItems((prev) =>
           prev.map((it) =>
             it.path === target.path ? { ...it, status: "error", error: msg } : it
@@ -850,9 +845,10 @@ export function FpsTab({ lang, active = true }: { lang: Lang; active?: boolean }
   const latestDoneOutput =
     [...items].reverse().find((i) => i.status === "done" && Boolean(i.output))?.output ?? null;
   const requiresH264 =
+    strategy === "x1t-haze" ||
+    strategy === "zilem" ||
     strategy === "zilem-mobile" ||
     strategy === "zilem-v3" ||
-    strategy === "x1t-haze" ||
     strategy === "tiktok-ts-remux";
   const preflightCount = [
     fixCodec,
@@ -868,10 +864,15 @@ export function FpsTab({ lang, active = true }: { lang: Lang; active?: boolean }
   const autoSummary = watchActive ? t.watchActive : watchEnabled ? "On" : "Off";
 
   return (
-    <div className="mx-auto max-w-[1600px] space-y-5 p-4 sm:p-6 xl:px-8">
-      <header className="flex flex-wrap items-start justify-between gap-3 sm:items-end">
+    <div className="mx-auto max-w-[1600px] space-y-5 p-[var(--x1t-pad)]">
+      <header className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--border)] pb-4 sm:items-end">
         <div className="min-w-0">
-          <h1 className="text-xl font-semibold tracking-tight text-[var(--text)]">{t.title}</h1>
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="text-xl font-semibold tracking-tight text-[var(--text)]">{t.title}</h1>
+            <span className="rounded-[6px] border border-[var(--border)] bg-[var(--raised)] px-2 py-0.5 text-[11px] font-medium text-[var(--text2)]">
+              moov/mdat Patcher
+            </span>
+          </div>
           <p className="mt-1 text-sm text-[var(--muted)]">{t.sub}</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -883,7 +884,6 @@ export function FpsTab({ lang, active = true }: { lang: Lang; active?: boolean }
             <Upload className="h-3.5 w-3.5" />
             {t.tiktokStudio}
           </button>
-          <CreditBadge credits={credits} active={active} onOpen={() => setTopUpOpen(true)} lang={lang} />
           <button
             type="button"
             onClick={loadHistoryList}
@@ -912,7 +912,7 @@ export function FpsTab({ lang, active = true }: { lang: Lang; active?: boolean }
         </div>
       )}
 
-      <div className="grid gap-5 lg:grid-cols-[minmax(300px,360px)_minmax(0,1fr)] xl:grid-cols-[minmax(360px,420px)_minmax(0,1fr)] 2xl:grid-cols-[minmax(400px,460px)_minmax(0,1fr)] xl:gap-6">
+      <div className="x1t-cq-fps-grid">
         {/* Left Settings Rail */}
         <aside className="min-w-0 space-y-4">
           <section className="rounded-[14px] border border-[var(--border)] bg-[var(--surface)] p-4">
@@ -927,7 +927,7 @@ export function FpsTab({ lang, active = true }: { lang: Lang; active?: boolean }
                 {showAllStrategies ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
               </button>
             </div>
-            <div className="grid grid-cols-3 gap-2">
+            <div className="x1t-cq-fps-cards">
               {PRIMARY_STRATEGIES.map((s) => {
                 const active = strategy === s.id;
                 return (
@@ -936,14 +936,21 @@ export function FpsTab({ lang, active = true }: { lang: Lang; active?: boolean }
                     type="button"
                     disabled={running}
                     onClick={() => setStrategy(s.id)}
-                    className={`rounded-[10px] border p-2.5 text-left transition-[border-color,background-color,color,transform] duration-150 ease-[var(--ease-out)] ${
+                    className={`x1t-card-interactive x1t-press rounded-[12px] border p-3.5 text-left ${
                       active
-                        ? "border-[var(--accent-dim-border)] bg-[var(--accent-dim)] text-[var(--text)]"
-                        : "border-[var(--border)] bg-[var(--raised)] text-[var(--text2)] hover:border-[var(--muted)]"
+                        ? "border-[#E5384F]/55 bg-[rgba(229,56,79,0.14)] text-[var(--text)]"
+                        : "border-[var(--border)] bg-[var(--raised)] text-[var(--text2)] hover:border-[var(--border-strong)]"
                     }`}
                   >
-                    <div className="text-xs font-semibold">{s.label}</div>
-                    <div className="mt-0.5 text-[0.6875rem] leading-snug text-[var(--muted)]">
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                      <div className="text-xs font-semibold text-[var(--text)]">{s.label}</div>
+                      {active && (
+                        <span className="rounded-[5px] bg-[#C8283F] px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                          Selected
+                        </span>
+                      )}
+                    </div>
+                    <div className="mt-1 text-[0.6875rem] leading-snug text-[var(--muted)]">
                       {lang === "th" ? s.descTh : s.descEn}
                     </div>
                   </button>
@@ -963,7 +970,6 @@ export function FpsTab({ lang, active = true }: { lang: Lang; active?: boolean }
                     {PRIMARY_STRATEGIES.map((s) => (
                       <option key={s.id} value={s.id}>{s.label}</option>
                     ))}
-                    <option value="zilem">X1T Zilem (Quality x264 CRF 18)</option>
                   </optgroup>
                   <optgroup label="Advanced / Legacy">
                     {EXTRA_STRATEGIES.map((s) => (
@@ -1261,14 +1267,16 @@ export function FpsTab({ lang, active = true }: { lang: Lang; active?: boolean }
         <div className="min-w-0 space-y-4">
           <div
             onClick={onPickFiles}
-            className={`flex cursor-pointer flex-col items-center justify-center rounded-[14px] border border-dashed px-6 py-7 text-center transition-[border-color,background-color] duration-150 ease-[var(--ease-out)] ${
+            className={`x1t-card-interactive flex cursor-pointer flex-col items-center justify-center rounded-[14px] border border-dashed px-6 py-8 text-center ${
               dragOver
-                ? "border-[var(--accent-light)] bg-[var(--accent-dim)]/40"
-                : "border-[var(--border)] bg-[var(--surface)] hover:border-[var(--muted)]"
+                ? "border-[#E5384F] bg-[rgba(229,56,79,0.12)]"
+                : "border-[var(--border-strong)] bg-[var(--surface)] hover:border-[#E5384F]/50"
             }`}
           >
-            <FileVideo className="h-7 w-7 text-[var(--accent-light)]" />
-            <div className="mt-2 text-sm font-medium text-[var(--text)]">{t.dropTitle}</div>
+            <div className="flex h-11 w-11 items-center justify-center rounded-[11px] border border-[var(--border-strong)] bg-[var(--raised)] text-[#E5384F]">
+              <FileVideo className="h-5 w-5" />
+            </div>
+            <div className="mt-3 text-sm font-semibold text-[var(--text)]">{t.dropTitle}</div>
             <div className="mt-1 text-xs text-[var(--muted)]">{t.dropSub}</div>
             <button
               type="button"
@@ -1276,11 +1284,30 @@ export function FpsTab({ lang, active = true }: { lang: Lang; active?: boolean }
                 e.stopPropagation();
                 onPickFiles();
               }}
-              className="mt-3.5 inline-flex h-9 items-center gap-1.5 rounded-[10px] border border-[var(--border)] bg-[var(--raised)] px-3.5 text-xs font-semibold text-[var(--text)] transition-[border-color,background-color,color,transform] duration-150 ease-[var(--ease-out)] hover:border-[var(--muted)] active:scale-[0.98]"
+              className="x1t-press mt-4 inline-flex h-9 items-center gap-1.5 rounded-[10px] border border-[var(--border-strong)] bg-[var(--raised)] px-4 text-xs font-semibold text-[var(--text)] transition-colors hover:border-[#E5384F]/45"
             >
-              <Plus className="h-3.5 w-3.5" />
+              <Plus className="h-3.5 w-3.5 text-[#E5384F]" />
               {t.choose}
             </button>
+          </div>
+
+          <div className="x1t-cq-3 text-xs">
+            <div className="rounded-[10px] border border-[var(--border)] bg-[var(--surface)] px-3 py-2.5">
+              <div className="text-[11px] text-[var(--muted)]">{t.preset}</div>
+              <div className="mt-0.5 truncate font-semibold text-[var(--text)]">{strategy}</div>
+            </div>
+            <div className="rounded-[10px] border border-[var(--border)] bg-[var(--surface)] px-3 py-2.5">
+              <div className="text-[11px] text-[var(--muted)]">{t.fpsTiming}</div>
+              <div className="mt-0.5 truncate font-semibold tabular-nums text-[var(--text)]">
+                {fpsMode === "custom" ? `ts ${customTimescale}` : `${fpsMode} FPS`}
+              </div>
+            </div>
+            <div className="rounded-[10px] border border-[var(--border)] bg-[var(--surface)] px-3 py-2.5">
+              <div className="text-[11px] text-[var(--muted)]">Container mode</div>
+              <div className="mt-0.5 truncate font-semibold text-[var(--success)]">
+                {requiresH264 ? "H.264 required" : "Smart patch"}
+              </div>
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1309,7 +1336,7 @@ export function FpsTab({ lang, active = true }: { lang: Lang; active?: boolean }
               type="button"
               disabled={running || pendingTargets.length === 0}
               onClick={() => patchList(pendingTargets)}
-              className="prism-btn-primary inline-flex h-10 w-full items-center justify-center gap-2 rounded-[10px] bg-[var(--accent)] px-5 text-sm font-semibold text-white transition duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] hover:bg-[var(--accent-hover)] active:scale-[0.98] disabled:opacity-45 sm:w-auto"
+              className="prism-btn-primary x1t-cta x1t-press inline-flex h-10 w-full items-center justify-center gap-2 rounded-[10px] bg-[var(--accent)] px-5 text-sm font-semibold text-white transition-[background-color,transform] duration-150 ease-[var(--ease-out)] hover:bg-[var(--accent-hover)] disabled:opacity-45 sm:w-auto"
             >
               <Play className="h-4 w-4" />
               {running ? t.running : `${t.run}${pendingTargets.length > 0 ? ` (${pendingTargets.length})` : ""}`}
@@ -1446,6 +1473,22 @@ export function FpsTab({ lang, active = true }: { lang: Lang; active?: boolean }
                           )}
                           {item.error && (
                             <div className="mt-1.5 text-xs text-[var(--danger)]">{item.error}</div>
+                          )}
+                          {item.status === "patching" && (
+                            <div className="mt-2 space-y-1">
+                              <div className="flex items-center justify-between text-[0.6875rem] tabular-nums text-[var(--text2)]">
+                                <span>{item.stage || "Encoding…"}</span>
+                                <span className="font-semibold text-[var(--text)]">
+                                  {Math.round(item.progress ?? 0)}%
+                                </span>
+                              </div>
+                              <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/[0.08]">
+                                <div
+                                  className="h-full rounded-full bg-[#E5384F] transition-[width] duration-150 ease-out"
+                                  style={{ width: `${Math.round(item.progress ?? 0)}%` }}
+                                />
+                              </div>
+                            </div>
                           )}
                         </div>
 
@@ -1601,12 +1644,6 @@ export function FpsTab({ lang, active = true }: { lang: Lang; active?: boolean }
           </button>
         </div>
       )}
-      <TopUpModal
-        open={topUpOpen}
-        onClose={() => setTopUpOpen(false)}
-        credits={credits}
-        lang={lang}
-      />
     </div>
   );
 }

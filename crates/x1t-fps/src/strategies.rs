@@ -33,8 +33,8 @@ pub fn get_strategy(name: &str) -> Result<StrategySpec> {
     match resolved {
         "zilem" => Ok(StrategySpec {
             name: "zilem",
-            label: "X1T Zilem (Quality x264 CRF 18)",
-            direct: false,
+            label: "X1T Zilem",
+            direct: true,
             force_1080: false,
         }),
         "zilem-v3" => Ok(StrategySpec {
@@ -143,6 +143,107 @@ pub fn muxer_for(path: &Path) -> &'static str {
     }
 }
 
+fn haze_vf_filter(info: &VideoInfo) -> &'static str {
+    let is_full_range = info
+        .color_range
+        .as_deref()
+        .is_some_and(|r| r.eq_ignore_ascii_case("pc") || r.eq_ignore_ascii_case("full"))
+        || info
+            .pix_fmt
+            .as_deref()
+            .is_some_and(|p| p.to_ascii_lowercase().starts_with("yuvj"));
+    if is_full_range {
+        "scale=trunc(iw/2)*2:trunc(ih/2)*2:in_range=pc:out_range=tv:out_color_matrix=bt709,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,setsar=1"
+    } else {
+        "scale=trunc(iw/2)*2:trunc(ih/2)*2,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,setsar=1"
+    }
+}
+
+pub fn build_haze_nvenc_ffmpeg_args(
+    req: &PatchRequest,
+    info: &VideoInfo,
+    out: &Path,
+) -> Result<Vec<String>> {
+    let src_s = req.src.to_string_lossy().into_owned();
+    let out_s = out.to_string_lossy().into_owned();
+    let vf = haze_vf_filter(info);
+    let mut args = vec![
+        "-hide_banner".into(),
+        "-nostats".into(),
+        "-y".into(),
+        "-i".into(),
+        src_s,
+        "-map".into(),
+        "0:v:0".into(),
+        "-map".into(),
+        "0:a:0?".into(),
+        "-vf".into(),
+        vf.into(),
+        "-c:v".into(),
+        "h264_nvenc".into(),
+        "-preset".into(),
+        "p4".into(),
+        "-rc".into(),
+        "vbr".into(),
+        "-cq".into(),
+        "14".into(),
+        "-b:v".into(),
+        "0".into(),
+        "-maxrate".into(),
+        "50M".into(),
+        "-bufsize".into(),
+        "78M".into(),
+        "-profile:v".into(),
+        "high".into(),
+        "-level:v".into(),
+        "4.2".into(),
+        "-pix_fmt".into(),
+        "yuv420p".into(),
+        "-g".into(),
+        "250".into(),
+        "-bf".into(),
+        "3".into(),
+        "-r".into(),
+        "60".into(),
+        "-fps_mode".into(),
+        "cfr".into(),
+        "-color_primaries".into(),
+        "bt709".into(),
+        "-color_trc".into(),
+        "bt709".into(),
+        "-colorspace".into(),
+        "bt709".into(),
+        "-color_range".into(),
+        "tv".into(),
+        "-bsf:v".into(),
+        "filter_units=remove_types=6".into(),
+    ];
+    if info.has_audio {
+        args.extend([
+            "-c:a".into(),
+            "aac".into(),
+            "-b:a".into(),
+            "164k".into(),
+            "-ar".into(),
+            "48000".into(),
+            "-ac".into(),
+            "2".into(),
+        ]);
+    } else {
+        args.push("-an".into());
+    }
+    args.extend([
+        "-movflags".into(),
+        "+faststart".into(),
+        "-progress".into(),
+        "pipe:1".into(),
+        "-f".into(),
+        "mp4".into(),
+        out_s,
+    ]);
+    Ok(args)
+}
+
 pub fn build_ffmpeg_args(
     strategy: StrategySpec,
     req: &PatchRequest,
@@ -153,6 +254,80 @@ pub fn build_ffmpeg_args(
     let out_s = out.to_string_lossy().into_owned();
 
     match strategy.name {
+        "x1t-haze" => {
+            let vf = haze_vf_filter(info);
+            let mut args = vec![
+                "-hide_banner".into(),
+                "-nostats".into(),
+                "-y".into(),
+                "-i".into(),
+                src_s,
+                "-map".into(),
+                "0:v:0".into(),
+                "-map".into(),
+                "0:a:0?".into(),
+                "-vf".into(),
+                vf.into(),
+                "-c:v".into(),
+                "libx264".into(),
+                "-preset".into(),
+                "faster".into(),
+                "-crf".into(),
+                "9".into(),
+                "-maxrate".into(),
+                "50M".into(),
+                "-bufsize".into(),
+                "78M".into(),
+                "-profile:v".into(),
+                "high".into(),
+                "-level:v".into(),
+                "4.2".into(),
+                "-pix_fmt".into(),
+                "yuv420p".into(),
+                "-g".into(),
+                "250".into(),
+                "-bf".into(),
+                "3".into(),
+                "-r".into(),
+                "60".into(),
+                "-fps_mode".into(),
+                "cfr".into(),
+                "-color_primaries".into(),
+                "bt709".into(),
+                "-color_trc".into(),
+                "bt709".into(),
+                "-colorspace".into(),
+                "bt709".into(),
+                "-color_range".into(),
+                "tv".into(),
+                "-bsf:v".into(),
+                "filter_units=remove_types=6".into(),
+            ];
+            if info.has_audio {
+                args.extend([
+                    "-c:a".into(),
+                    "aac".into(),
+                    "-b:a".into(),
+                    "164k".into(),
+                    "-ar".into(),
+                    "48000".into(),
+                    "-ac".into(),
+                    "2".into(),
+                ]);
+            } else {
+                args.push("-an".into());
+            }
+            args.extend([
+                "-movflags".into(),
+                "+faststart".into(),
+                "-progress".into(),
+                "pipe:1".into(),
+                "-f".into(),
+                "mp4".into(),
+                out_s,
+            ]);
+            Ok(args)
+        }
         "zilem" => {
             let mut args = vec![
                 "-hide_banner".into(),
