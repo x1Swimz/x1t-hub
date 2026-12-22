@@ -1543,4 +1543,26 @@ mod tests {
             None
         );
     }
+
+    proptest::proptest! {
+        #[test]
+        fn prop_parse_progress_line_never_panics(line in "\\PC{0,160}") {
+            if let Some((pct, _speed, _eta)) = parse_progress_line(&line) {
+                proptest::prop_assert!(pct.is_finite());
+                proptest::prop_assert!((0.0..=100.0).contains(&pct));
+            }
+        }
+
+        #[test]
+        fn prop_parse_progress_line_template_roundtrip(
+            pct in 0.0f64..=100.0,
+            speed in 0.0f64..=1e12,
+            eta in 0u64..=86_400,
+        ) {
+            let line = format!("{pct:.1}%|{speed:.1}|{eta}");
+            let parsed = parse_progress_line(&line).expect("valid template progress line");
+            proptest::prop_assert!((0.0..=100.0).contains(&parsed.0));
+            proptest::prop_assert_eq!(parsed.2, Some(eta));
+        }
+    }
 }

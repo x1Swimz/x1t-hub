@@ -140,8 +140,13 @@ pub fn build_burn_subtitles_filter(
         ));
     }
     if let Some(font) = font_name.map(str::trim).filter(|s| !s.is_empty()) {
-        let safe_font = font.replace('\'', "");
-        filter.push_str(&format!(":force_style='FontName={safe_font}'"));
+        let safe_font: String = font
+            .chars()
+            .filter(|c| !matches!(c, '\'' | ':' | ',' | ';' | '[' | ']' | '\\'))
+            .collect();
+        if !safe_font.is_empty() {
+            filter.push_str(&format!(":force_style='FontName={safe_font}'"));
+        }
     }
     filter
 }

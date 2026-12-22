@@ -29,12 +29,14 @@ base64 = "0.22"
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 x1t-blur = { path = "../crates/x1t-blur", features = ["native-ort"] }
 x1t-smooth = { path = "../crates/x1t-smooth", features = ["native-ort"] }
-tauri = { version = "2", features = ["tray-icon"] }
 arboard = { version = "3.7", default-features = false }
 drag = "2.1"
 tauri-plugin-single-instance = "2"
 tauri-plugin-updater = "2"
 notify = "6"
+
+[dev-dependencies]
+proptest = "1"
 
 [profile.dev]
 debug = "line-tables-only"

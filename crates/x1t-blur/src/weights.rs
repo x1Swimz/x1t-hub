@@ -2,6 +2,9 @@ fn normalize_weights(mut weights: Vec<f64>) -> Result<Vec<f64>, String> {
     if weights.is_empty() {
         return Err("weights cannot be empty".to_string());
     }
+    if weights.iter().any(|w| !w.is_finite()) {
+        return Err("weights must be finite".to_string());
+    }
     let min_val = weights.iter().copied().fold(f64::INFINITY, f64::min);
     if min_val < 0.0 {
         for w in &mut weights {
@@ -94,6 +97,9 @@ pub fn compute_weights(
             })?;
             if weights.is_empty() {
                 return Err("Custom weights cannot be empty".to_string());
+            }
+            if weights.iter().any(|w| !w.is_finite()) {
+                return Err("Custom weights must be finite".to_string());
             }
             let indices = scale_range(frames, 0.0, weights.len() as f64 - 0.1);
             let stretched: Vec<f64> = indices

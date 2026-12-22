@@ -2587,4 +2587,49 @@ mod tests {
         assert_eq!(read_u64(&co64.payload, 16).unwrap(), big_offset);
     }
 
+    proptest::proptest! {
+        #[test]
+        fn prop_zilem_stco_to_co64_upgrade_threshold(
+            existing in proptest::collection::vec(0u32..u32::MAX, 1..24),
+            keep_ratio in 0usize..24,
+            appended in proptest::collection::vec(0u64..=(u64::from(u32::MAX) + 100_000_000), 0..8),
+        ) {
+            let keep_count = keep_ratio.min(existing.len());
+            let mut stco_payload = Vec::with_capacity(8 + existing.len() * 4);
+            stco_payload.extend_from_slice(&[0u8; 4]);
+            stco_payload.extend_from_slice(&(existing.len() as u32).to_be_bytes());
+            for &off in &existing {
+                stco_payload.extend_from_slice(&off.to_be_bytes());
+            }
+
+            let mut stbl = Atom::container(*b"stbl", vec![Atom::leaf(*b"stco", stco_payload)]);
+            let expect_co64 = appended.iter().any(|&o| o > u64::from(u32::MAX));
+            rewrite_chunk_offsets(&mut stbl, keep_count, &appended).expect("rewrite");
+
+            let expected_total = keep_count + appended.len();
+            if expect_co64 {
+                proptest::prop_assert!(stbl.find(b"stco").is_none());
+                let co64 = stbl.find(b"co64").expect("upgraded co64");
+                proptest::prop_assert_eq!(read_u32(&co64.payload, 4).unwrap() as usize, expected_total);
+                proptest::prop_assert_eq!(co64.payload.len(), 8 + expected_total * 8);
+                for (i, &orig) in existing.iter().take(keep_count).enumerate() {
+                    proptest::prop_assert_eq!(read_u64(&co64.payload, 8 + i * 8).unwrap(), u64::from(orig));
+                }
+                for (j, &off) in appended.iter().enumerate() {
+                    proptest::prop_assert_eq!(read_u64(&co64.payload, 8 + (keep_count + j) * 8).unwrap(), off);
+                }
+            } else {
+                proptest::prop_assert!(stbl.find(b"co64").is_none());
+                let stco = stbl.find(b"stco").expect("kept stco");
+                proptest::prop_assert_eq!(read_u32(&stco.payload, 4).unwrap() as usize, expected_total);
+                proptest::prop_assert_eq!(stco.payload.len(), 8 + expected_total * 4);
+                for (i, &orig) in existing.iter().take(keep_count).enumerate() {
+                    proptest::prop_assert_eq!(read_u32(&stco.payload, 8 + i * 4).unwrap(), orig);
+                }
+                for (j, &off) in appended.iter().enumerate() {
+                    proptest::prop_assert_eq!(u64::from(read_u32(&stco.payload, 8 + (keep_count + j) * 4).unwrap()), off);
+                }
+            }
+        }
+    }
 }

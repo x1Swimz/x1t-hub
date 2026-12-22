@@ -260,7 +260,7 @@ impl FileSizeDebouncer {
     }
 }
 
-fn is_watch_video(path: &Path) -> bool {
+pub(crate) fn is_watch_video(path: &Path) -> bool {
     let file_name = path
         .file_name()
         .and_then(|s| s.to_str())

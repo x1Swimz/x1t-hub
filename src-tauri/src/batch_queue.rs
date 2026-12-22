@@ -239,6 +239,10 @@ impl TempTracker {
                 report.skipped.push(p);
             }
         }
+        if !report.skipped.is_empty() {
+            self.entries
+                .insert(job_id.to_string(), report.skipped.clone());
+        }
         self.save();
         report
     }

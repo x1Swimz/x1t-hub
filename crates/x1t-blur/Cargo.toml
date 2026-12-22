@@ -21,3 +21,6 @@ futures-util = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }
 zip = { workspace = true, optional = true }
+
+[dev-dependencies]
+proptest.workspace = true

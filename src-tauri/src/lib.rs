@@ -11,6 +11,9 @@ pub mod updates;
 pub mod video_tools;
 pub mod workflow;
 
+#[cfg(test)]
+mod property_tests;
+
 use fps_tools::{CliAction, WatcherManager};
 use std::sync::Mutex;
 use tauri::{AppHandle, Manager, RunEvent};
