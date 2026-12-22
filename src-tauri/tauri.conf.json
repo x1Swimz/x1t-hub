@@ -48,7 +48,7 @@
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDQwRkEwMzVFNTBFN0FGMTIKUldRU3IrZFFYZ1A2UUZOU0dJQ1BhZ1F0M0tXa0tydEFsRFEvOHVMdnBOQmFtVVkyNFEzZ0hmMVIK",
       "endpoints": [
-        "https://codeberg.org/x1Swimzft/x1t-hub/releases/latest/download/latest.json"
+        "https://github.com/x1Swimz/x1t-hub/releases/latest/download/latest.json"
       ],
       "windows": {
         "installMode": "passive"

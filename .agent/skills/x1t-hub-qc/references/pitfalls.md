@@ -40,9 +40,9 @@
 
 ## 2. Open Risks (ความเสี่ยงที่พบในโค้ดปัจจุบัน — ต้องติดตาม/แก้ไข)
 
-1. **[P1 - Release/Security] Updater `pubkey` ยังเป็น Placeholder (`src-tauri/tauri.conf.json:48-51`)**
-   - **จุดที่พบ:** `plugins.updater.pubkey` คือ `"<REPLACE_WITH_TAURI_UPDATER_PUBKEY>"` ขณะที่ `bundle.createUpdaterArtifacts` เป็น `true` (`tauri.conf.json:31`)
-   - **ผลกระทบ:** Auto-updater signature verification / release artifact signing ไม่พร้อมใช้งานจริง
+1. **[Resolved - Release] Updater `pubkey` กำหนดค่าแล้วและชี้ GitHub Releases (`src-tauri/tauri.conf.json:48-55`)**
+   - **สถานะปัจจุบัน:** `plugins.updater.pubkey` ใช้ minisign public key จริง (`40FA035E50E7AF12`) และ `endpoints[0]` ชี้ `https://github.com/x1Swimz/x1t-hub/releases/latest/download/latest.json` (`bundle.createUpdaterArtifacts: true`)
+   - **ข้อควรระวัง:** ต้องตั้ง `TAURI_SIGNING_PRIVATE_KEY` ที่จับคู่กับ key `40FA035E50E7AF12` ตอน build/CI เพื่อสร้าง `.exe.sig` และ `latest.json` (หากไม่ได้ตั้ง จะข้ามการเซ็น updater artifact)
 
 2. **[P1 - Memory/RAM] `interp_cache` Clone Buffer `f32` ขนาดเต็มเฟรมทุก Subframe (`crates/x1t-blur/src/pipeline.rs:270`)**
    - **จุดที่พบ:** `interp_cache.insert(key, interp_scratch.clone())` และ `WindowState::ensure_loaded` (`pipeline.rs:63`) alloc `vec![0u8; frame_bytes]` ใหม่ทุกเฟรม

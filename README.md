@@ -13,9 +13,9 @@ Built with Tauri 2 (Rust backend) and Next.js 14 (static export frontend). All w
 
 ## Install
 
-Download the Windows x64 installer from [GitHub Releases](https://github.com/x1Swimz/x1t-hub/releases) or Codeberg Releases. Build output is copied to `release/` locally and is not tracked by git.
+Download the Windows x64 installer from [GitHub Releases](https://github.com/x1Swimz/x1t-hub/releases). Build output is copied to `release/` locally and is not tracked by git.
 
-In-app update checks currently point to Codeberg Releases (configured in `src-tauri/tauri.conf.json` and `src-tauri/src/updates.rs`) so existing installations continue updating smoothly.
+In-app update checks point to GitHub Releases (configured in `src-tauri/tauri.conf.json` and `src-tauri/src/updates.rs`).
 
 Requirements: Windows 10 or 11, x64.
 
