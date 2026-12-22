@@ -120,6 +120,16 @@ impl BatchQueueCore {
         None
     }
 
+    /// True when the next job to run in FIFO order is a Blur job (safe to keep the RIFE session cached).
+    pub fn next_pending_is_blur(&self) -> bool {
+        !self.paused
+            && self
+                .jobs
+                .iter()
+                .find(|j| j.status == JobStatus::Pending)
+                .is_some_and(|j| matches!(j.kind, JobKind::Blur))
+    }
+
     pub fn get_job(&self, id: &str) -> Option<BatchJob> {
         self.jobs.iter().find(|j| j.id == id).cloned()
     }
@@ -407,6 +417,9 @@ impl BatchQueueManager {
         if prev_status == JobStatus::Running {
             let blur_mgr = app.state::<BlurJobManager>();
             blur_mgr.cancel_all();
+        } else {
+            let blur_mgr = app.state::<BlurJobManager>();
+            blur_mgr.evict_rife_session_cache();
         }
         {
             let mut tracker = self.shared.temp.lock().unwrap_or_else(|e| e.into_inner());
@@ -485,11 +498,19 @@ impl BatchQueueManager {
             let job_outcome: Result<Option<String>, String> = match &job.kind {
                 JobKind::Blur => {
                     let settings = blur_tools::load_blur_settings(None);
-                    match blur_tools::render_video(
+                    match blur_tools::render_video_with_cache(
                         &app_handle,
                         &blur_mgr,
                         Path::new(&job.input),
                         &settings,
+                        || {
+                            // Evaluate at job completion so clips enqueued mid-render still reuse the session.
+                            shared
+                                .state
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .next_pending_is_blur()
+                        },
                     ) {
                         Ok(res) if res.ok => Ok(res.output),
                         Ok(res) => Err(res.error.unwrap_or_else(|| "Render failed".to_string())),
@@ -567,13 +588,20 @@ impl BatchQueueManager {
                     .get_job(&job.id)
                     .map(|j| j.status == JobStatus::Running)
                     .unwrap_or(false);
+                let job_failed = job_outcome.is_err();
                 if still_running {
                     match job_outcome {
                         Ok(output) => guard.complete(&job.id, output),
                         Err(err) => guard.fail(&job.id, err),
                     }
                 }
-                let _ = app_handle.emit(BATCH_QUEUE_EVENT, guard.snapshot());
+                let has_more_blur = guard.next_pending_is_blur();
+                let snap = guard.snapshot();
+                drop(guard);
+                if job_failed || !has_more_blur {
+                    blur_mgr.evict_rife_session_cache();
+                }
+                let _ = app_handle.emit(BATCH_QUEUE_EVENT, snap);
             }
         });
     }
@@ -692,5 +720,29 @@ mod tests {
         );
         assert_eq!(parse_nvidia_smi_csv(""), None);
         assert_eq!(parse_nvidia_smi_csv("N/A, N/A, N/A"), None);
+    }
+
+    #[test]
+    fn next_pending_is_blur_tracks_late_enqueue_and_fifo_head() {
+        let mut q = BatchQueueCore::default();
+        let first = q.enqueue(vec!["clip1.mp4".into()]);
+        let _ = q.next_pending_id().unwrap();
+        assert!(!q.next_pending_is_blur());
+
+        // Enqueue clip2 while clip1 is still running: completion-time check must see clip2.
+        q.enqueue(vec!["clip2.mp4".into()]);
+        assert!(q.next_pending_is_blur());
+
+        q.paused = true;
+        assert!(!q.next_pending_is_blur());
+        q.paused = false;
+
+        // If a non-Blur job sits at the FIFO head, evict instead of holding both sessions in VRAM.
+        q.complete(&first[0].id, None);
+        let second = q.next_pending_id().unwrap();
+        let _ = second;
+        q.enqueue_with_kind(vec!["smooth.mp4".into()], JobKind::SmoothFrame);
+        q.enqueue(vec!["clip3.mp4".into()]);
+        assert!(!q.next_pending_is_blur());
     }
 }

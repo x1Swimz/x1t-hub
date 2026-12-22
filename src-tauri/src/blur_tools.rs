@@ -84,6 +84,94 @@ pub struct VsMlrtAsset {
     pub size: u64,
 }
 
+struct CacheEntry<K, V> {
+    key: K,
+    value: V,
+}
+
+/// Single-slot (`max = 1`) thread-safe cache using Take-and-Return with generation fencing.
+/// Releases the `Mutex` before dropping any displaced or evicted value so GPU VRAM is freed
+/// outside the lock and two sessions never coexist across key changes.
+pub(crate) struct SingleSlotCache<K, V> {
+    slot: Mutex<Option<CacheEntry<K, V>>>,
+    generation: std::sync::atomic::AtomicU64,
+}
+
+impl<K, V> Default for SingleSlotCache<K, V> {
+    fn default() -> Self {
+        Self {
+            slot: Mutex::new(None),
+            generation: std::sync::atomic::AtomicU64::new(0),
+        }
+    }
+}
+
+impl<K: PartialEq, V> SingleSlotCache<K, V> {
+    /// Take the cached value if `key` matches; otherwise drop the old value outside the lock
+    /// before returning `None` (Drop-Before-Create). Returns `(Option<V>, generation_token)`.
+    pub(crate) fn take_or_drop_mismatched(&self, key: &K) -> (Option<V>, u64) {
+        let (taken, gen) = {
+            let mut guard = self.slot.lock().unwrap_or_else(|e| e.into_inner());
+            (guard.take(), self.generation.load(Ordering::SeqCst))
+        };
+        match taken {
+            Some(entry) if &entry.key == key => (Some(entry.value), gen),
+            Some(mismatched) => {
+                drop(mismatched);
+                (None, gen)
+            }
+            None => (None, gen),
+        }
+    }
+
+    /// Return `value` to the slot only if `evict()` has not fired since `expected_gen`.
+    pub(crate) fn put_if_unchanged(&self, key: K, value: V, expected_gen: u64) -> bool {
+        let (stored, displaced) = {
+            let mut guard = self.slot.lock().unwrap_or_else(|e| e.into_inner());
+            if self.generation.load(Ordering::SeqCst) != expected_gen {
+                (false, Some(value))
+            } else {
+                let old = guard.replace(CacheEntry { key, value }).map(|e| e.value);
+                (true, old)
+            }
+        };
+        drop(displaced);
+        stored
+    }
+
+    /// Atomically bump generation and evict any cached value, dropping it outside the lock.
+    pub(crate) fn evict(&self) -> bool {
+        let entry = {
+            let mut guard = self.slot.lock().unwrap_or_else(|e| e.into_inner());
+            self.generation.fetch_add(1, Ordering::SeqCst);
+            guard.take()
+        };
+        let had = entry.is_some();
+        drop(entry);
+        had
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_populated(&self) -> bool {
+        self.slot
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
+    }
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RifeSessionKey {
+    pub ort_dll: PathBuf,
+    pub model_path: PathBuf,
+    pub backend: String,
+    pub gpu_index: i32,
+    pub fp16: bool,
+    pub ensemble: bool,
+    pub trt_cache_dir: PathBuf,
+}
+
 #[derive(Default)]
 pub struct BlurJobManager {
     pids: Mutex<Vec<u32>>,
@@ -92,6 +180,8 @@ pub struct BlurJobManager {
     install_cancelled: AtomicBool,
     active_renders: std::sync::atomic::AtomicUsize,
     installing: AtomicBool,
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    rife_cache: SingleSlotCache<RifeSessionKey, x1t_blur::rife::OrtRifeInterpolator>,
 }
 
 /// Decrements the active render count on drop (covers early returns and panics).
@@ -163,7 +253,20 @@ impl BlurJobManager {
         for pid in pids {
             kill_pid(pid);
         }
+        self.evict_rife_session_cache();
         count
+    }
+
+    /// Immediately drop any cached `OrtRifeInterpolator` session to release GPU VRAM.
+    pub fn evict_rife_session_cache(&self) -> bool {
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        {
+            self.rife_cache.evict()
+        }
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        {
+            false
+        }
     }
 
     pub fn reset_install_cancel(&self) {
@@ -1898,6 +2001,7 @@ pub async fn install_gpu_pack(
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[allow(clippy::too_many_arguments)]
 fn render_native_pipeline(
     app: &AppHandle,
     manager: &BlurJobManager,
@@ -1906,6 +2010,7 @@ fn render_native_pipeline(
     settings: &BlurSettings,
     runtime: &BlurRuntimeInfo,
     probe: &BlurVideoProbe,
+    should_keep_cached: impl FnOnce() -> bool,
 ) -> Result<BlurRenderResult, String> {
     let started = Instant::now();
     let input_str = shell_path(input).to_string_lossy().into_owned();
@@ -1925,6 +2030,8 @@ fn render_native_pipeline(
         .ok_or_else(|| "Native ONNX Runtime (onnxruntime.dll) is not installed".to_string())?;
 
     let mut active_model_name = String::new();
+    let mut cache_state: Option<(RifeSessionKey, u64)> = None;
+    let mut reused_session = false;
     let mut ort_interp = if settings.interpolate {
         let model_path = resolve_native_model_for_job(settings, runtime, probe.width, probe.height)
             .ok_or_else(|| {
@@ -1941,18 +2048,37 @@ fn render_native_pipeline(
         let backend =
             resolve_rife_backend(&settings.rife_backend, None, &discovery.available_backends);
         let trt_cache = Path::new(&runtime.trt_cache_dir);
-        let interp = x1t_blur::rife::OrtRifeInterpolator::new(
-            ort_dll,
-            &model_path,
-            &backend,
-            settings.rife_gpu_index,
-            settings.rife_fp16,
-            settings.rife_ensemble,
-            Some(trt_cache),
-        )
-        .map_err(String::from)?;
+        let key = RifeSessionKey {
+            ort_dll: ort_dll.to_path_buf(),
+            model_path: model_path.clone(),
+            backend: backend.trim().to_ascii_lowercase(),
+            gpu_index: settings.rife_gpu_index.max(0),
+            fp16: settings.rife_fp16,
+            ensemble: settings.rife_ensemble,
+            trt_cache_dir: trt_cache.to_path_buf(),
+        };
+        // Drop-Before-Create: mismatched session is dropped outside the lock before new() runs.
+        let (cached, cache_gen) = manager.rife_cache.take_or_drop_mismatched(&key);
+        let interp = match cached {
+            Some(existing) => {
+                reused_session = true;
+                existing
+            }
+            None => x1t_blur::rife::OrtRifeInterpolator::new(
+                ort_dll,
+                &model_path,
+                &backend,
+                settings.rife_gpu_index,
+                settings.rife_fp16,
+                settings.rife_ensemble,
+                Some(trt_cache),
+            )
+            .map_err(String::from)?,
+        };
+        cache_state = Some((key, cache_gen));
         Some(interp)
     } else {
+        manager.evict_rife_session_cache();
         None
     };
 
@@ -1962,6 +2088,11 @@ fn render_native_pipeline(
         .unwrap_or_else(|| "native".to_string());
 
     if ort_interp.is_some() {
+        let init_msg = if reused_session {
+            format!("Reusing cached {stage_label} ({active_model_name})")
+        } else {
+            format!("Initialized {stage_label} ({active_model_name})")
+        };
         emit_progress(
             app,
             &input_str,
@@ -1969,7 +2100,7 @@ fn render_native_pipeline(
             0,
             probe.total_frames,
             0.0,
-            &format!("Initialized {} ({})", stage_label, active_model_name),
+            &init_msg,
         );
     }
 
@@ -2060,6 +2191,14 @@ fn render_native_pipeline(
     let elapsed_ms = started.elapsed().as_millis() as u64;
     match res {
         Ok(_) if output.is_file() => {
+            if should_keep_cached() {
+                if let (Some(interp), Some((key, cache_gen))) = (ort_interp.take(), cache_state) {
+                    manager.rife_cache.put_if_unchanged(key, interp, cache_gen);
+                }
+            } else {
+                drop(ort_interp);
+                manager.evict_rife_session_cache();
+            }
             emit_progress(app, &input_str, "done", 1, 1, 0.0, "Completed");
             Ok(BlurRenderResult {
                 ok: true,
@@ -2071,6 +2210,8 @@ fn render_native_pipeline(
             })
         }
         Ok(_) => {
+            drop(ort_interp);
+            manager.evict_rife_session_cache();
             let _ = std::fs::remove_file(output);
             Ok(BlurRenderResult {
                 ok: false,
@@ -2082,6 +2223,8 @@ fn render_native_pipeline(
             })
         }
         Err(x1t_blur::BlurError::Cancelled) => {
+            drop(ort_interp);
+            manager.evict_rife_session_cache();
             let _ = std::fs::remove_file(output);
             Ok(BlurRenderResult {
                 ok: false,
@@ -2093,6 +2236,8 @@ fn render_native_pipeline(
             })
         }
         Err(e) => {
+            drop(ort_interp);
+            manager.evict_rife_session_cache();
             let _ = std::fs::remove_file(output);
             Ok(BlurRenderResult {
                 ok: false,
@@ -2107,6 +2252,7 @@ fn render_native_pipeline(
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
+#[allow(clippy::too_many_arguments)]
 fn render_native_pipeline(
     _app: &AppHandle,
     _manager: &BlurJobManager,
@@ -2115,6 +2261,7 @@ fn render_native_pipeline(
     _settings: &BlurSettings,
     _runtime: &BlurRuntimeInfo,
     _probe: &BlurVideoProbe,
+    _should_keep_cached: impl FnOnce() -> bool,
 ) -> Result<BlurRenderResult, String> {
     Err("Native ONNX Runtime blur engine is only supported on desktop".to_string())
 }
@@ -2164,6 +2311,16 @@ pub fn render_video(
     input: &Path,
     settings: &BlurSettings,
 ) -> Result<BlurRenderResult, String> {
+    render_video_with_cache(app, manager, input, settings, || false)
+}
+
+pub(crate) fn render_video_with_cache(
+    app: &AppHandle,
+    manager: &BlurJobManager,
+    input: &Path,
+    settings: &BlurSettings,
+    should_keep_cached: impl FnOnce() -> bool,
+) -> Result<BlurRenderResult, String> {
     if !input.is_file() {
         return Err(format!("Input file does not exist: {}", input.display()));
     }
@@ -2191,7 +2348,16 @@ pub fn render_video(
             if !runtime.native_available {
                 return Err("Native ONNX Runtime is not available".to_string());
             }
-            render_native_pipeline(app, manager, input, &output, settings, &runtime, &probe)
+            render_native_pipeline(
+                app,
+                manager,
+                input,
+                &output,
+                settings,
+                &runtime,
+                &probe,
+                should_keep_cached,
+            )
         }
         "vapoursynth" => {
             if !runtime.vapoursynth_available {
@@ -2221,9 +2387,16 @@ pub fn render_video(
             let (has_native_model, native_backends): (bool, Vec<String>) = (false, Vec::new());
 
             match select_auto_engine(settings, &runtime, has_native_model, &native_backends) {
-                "native" => {
-                    render_native_pipeline(app, manager, input, &output, settings, &runtime, &probe)
-                }
+                "native" => render_native_pipeline(
+                    app,
+                    manager,
+                    input,
+                    &output,
+                    settings,
+                    &runtime,
+                    &probe,
+                    should_keep_cached,
+                ),
                 "vapoursynth" => {
                     render_vapoursynth(app, manager, input, &output, settings, &runtime, &probe)
                 }
@@ -3146,5 +3319,131 @@ mod tests {
             pick_preferred_fallback_model(&with_lite),
             Some("rife_v4.25_lite_ensembleFalse.onnx")
         );
+    }
+
+    struct DropTrackerSession {
+        id: u32,
+        log: std::sync::Arc<Mutex<Vec<String>>>,
+    }
+
+    impl DropTrackerSession {
+        fn new(id: u32, log: std::sync::Arc<Mutex<Vec<String>>>) -> Self {
+            log.lock().unwrap().push(format!("create:{id}"));
+            Self { id, log }
+        }
+    }
+
+    impl Drop for DropTrackerSession {
+        fn drop(&mut self) {
+            self.log.lock().unwrap().push(format!("drop:{}", self.id));
+        }
+    }
+
+    #[test]
+    fn single_slot_cache_hit_reuses_instance() {
+        let log = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let cache = SingleSlotCache::<String, DropTrackerSession>::default();
+        let key = "modelA|cuda|0|fp16=true|ens=false".to_string();
+
+        let (miss, g1) = cache.take_or_drop_mismatched(&key);
+        assert!(miss.is_none());
+        let sess = DropTrackerSession::new(1, std::sync::Arc::clone(&log));
+        assert!(cache.put_if_unchanged(key.clone(), sess, g1));
+        assert!(cache.is_populated());
+
+        let (hit, g2) = cache.take_or_drop_mismatched(&key);
+        let hit_sess = hit.expect("expected cache hit");
+        assert_eq!(hit_sess.id, 1);
+        assert_eq!(g1, g2);
+        assert!(cache.put_if_unchanged(key, hit_sess, g2));
+
+        assert_eq!(*log.lock().unwrap(), vec!["create:1"]);
+        assert!(cache.evict());
+        assert!(!cache.is_populated());
+        assert_eq!(*log.lock().unwrap(), vec!["create:1", "drop:1"]);
+    }
+
+    #[test]
+    fn single_slot_cache_key_mismatch_drops_old_before_create() {
+        let log = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let cache = SingleSlotCache::<String, DropTrackerSession>::default();
+        let key_a = "modelA|trt|0|fp16=true|ens=false".to_string();
+        let key_b = "modelB|trt|0|fp16=true|ens=false".to_string();
+
+        let (_, g1) = cache.take_or_drop_mismatched(&key_a);
+        cache.put_if_unchanged(
+            key_a,
+            DropTrackerSession::new(1, std::sync::Arc::clone(&log)),
+            g1,
+        );
+
+        let (miss, g2) = cache.take_or_drop_mismatched(&key_b);
+        assert!(miss.is_none());
+        // Old session 1 MUST already be dropped BEFORE session 2 is created!
+        assert_eq!(*log.lock().unwrap(), vec!["create:1", "drop:1"]);
+
+        let sess2 = DropTrackerSession::new(2, std::sync::Arc::clone(&log));
+        assert!(cache.put_if_unchanged(key_b, sess2, g2));
+        assert_eq!(*log.lock().unwrap(), vec!["create:1", "drop:1", "create:2"]);
+    }
+
+    #[test]
+    fn single_slot_cache_error_and_evict_prevent_stale_return() {
+        let log = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let cache = SingleSlotCache::<String, DropTrackerSession>::default();
+        let key = "modelA|cuda|0|fp16=true|ens=false".to_string();
+
+        // Error path: session is dropped and never returned to cache.
+        let (_, g1) = cache.take_or_drop_mismatched(&key);
+        let sess = DropTrackerSession::new(1, std::sync::Arc::clone(&log));
+        drop(sess);
+        assert!(!cache.is_populated());
+        assert_eq!(*log.lock().unwrap(), vec!["create:1", "drop:1"]);
+
+        // Evict while session is in-flight: stale return is dropped immediately.
+        let (_, g2) = cache.take_or_drop_mismatched(&key);
+        let in_flight = DropTrackerSession::new(2, std::sync::Arc::clone(&log));
+        assert!(!cache.evict()); // slot was empty during inference, still bumps generation
+        assert!(!cache.put_if_unchanged(key, in_flight, g2));
+        assert!(!cache.is_populated());
+        assert_eq!(g1, g2);
+        assert_eq!(
+            *log.lock().unwrap(),
+            vec!["create:1", "drop:1", "create:2", "drop:2"]
+        );
+    }
+
+    #[test]
+    fn single_slot_cache_concurrent_evict_never_deadlocks() {
+        let cache = std::sync::Arc::new(SingleSlotCache::<u32, DropTrackerSession>::default());
+        let log = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+
+        let c1 = std::sync::Arc::clone(&cache);
+        let l1 = std::sync::Arc::clone(&log);
+        let t1 = std::thread::spawn(move || {
+            for i in 0..50u32 {
+                let (existing, g) = c1.take_or_drop_mismatched(&i);
+                let s = existing
+                    .unwrap_or_else(|| DropTrackerSession::new(i, std::sync::Arc::clone(&l1)));
+                let _ = c1.put_if_unchanged(i, s, g);
+            }
+        });
+
+        let c2 = std::sync::Arc::clone(&cache);
+        let t2 = std::thread::spawn(move || {
+            for _ in 0..50 {
+                let _ = c2.evict();
+            }
+            let _ = done_tx.send(());
+        });
+
+        done_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("evict thread deadlocked");
+        t1.join().unwrap();
+        t2.join().unwrap();
+        cache.evict();
+        assert!(!cache.is_populated());
     }
 }
