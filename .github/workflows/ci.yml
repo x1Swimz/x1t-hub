@@ -68,6 +68,10 @@ jobs:
       - name: Run Rust workspace tests
         run: cargo test --workspace
 
+      - name: Create dummy sidecar directories for Tauri build check
+        shell: pwsh
+        run: New-Item -ItemType Directory -Force -Path sidecars/bin, sidecars/overlay, sidecars/blur
+
       - name: Run Tauri backend tests
         run: cargo test --manifest-path src-tauri/Cargo.toml
 
