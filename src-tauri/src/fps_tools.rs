@@ -84,19 +84,16 @@ pub fn build_patch_request(
     };
 
     let src = PathBuf::from(spec.path);
-    let out_dir = spec
-        .output_dir
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| {
-            (!settings.output_dir.trim().is_empty())
-                .then(|| PathBuf::from(settings.output_dir.trim()))
-        })
-        .unwrap_or_else(|| {
-            src.parent()
-                .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
-        });
+    let src_dir = || {
+        src.parent()
+            .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
+    };
+    let out_dir = match spec.output_dir.map(str::trim) {
+        Some("") => src_dir(),
+        Some(custom) => PathBuf::from(custom),
+        None if !settings.output_dir.trim().is_empty() => PathBuf::from(settings.output_dir.trim()),
+        None => src_dir(),
+    };
 
     let template = spec
         .template
@@ -203,6 +200,22 @@ struct FpsProgressPayload {
     stage: String,
 }
 
+fn update_stage_from_log(current_stage: &mut String, message: &str) {
+    if message.contains("h264_nvenc") && !message.contains("falling back") {
+        *current_stage = "GPU NVENC".to_string();
+    } else if message.contains("Pass 1/2") {
+        *current_stage = "x264 Pass 1/2".to_string();
+    } else if message.contains("Pass 2/2") {
+        *current_stage = "x264 Pass 2/2".to_string();
+    } else if message.contains("libx264") {
+        if !current_stage.starts_with("x264 Pass") {
+            *current_stage = "CPU x264".to_string();
+        }
+    } else if message.contains("Executing ") {
+        *current_stage = "Patching MP4".to_string();
+    }
+}
+
 pub fn run_patch_in_process(
     app: Option<&AppHandle>,
     req: &PatchRequest,
@@ -242,17 +255,7 @@ pub fn run_patch_in_process(
         ff_paths.as_ref(),
         |ev| match ev {
             x1t_fps::PatchEvent::Log { message, .. } => {
-                if message.contains("h264_nvenc") && !message.contains("falling back") {
-                    current_stage = "GPU NVENC".to_string();
-                } else if message.contains("Pass 1/2") {
-                    current_stage = "x264 Pass 1/2".to_string();
-                } else if message.contains("Pass 2/2") {
-                    current_stage = "x264 Pass 2/2".to_string();
-                } else if message.contains("libx264") {
-                    current_stage = "CPU x264".to_string();
-                } else if message.contains("Executing ") {
-                    current_stage = "Patching MP4".to_string();
-                }
+                update_stage_from_log(&mut current_stage, &message);
             }
             x1t_fps::PatchEvent::Progress(frac) => {
                 let Some(handle) = app else {
@@ -1252,5 +1255,75 @@ mod tests {
             parse_cli_action(["x1t-hub.exe", "--minimized"], r"C:\Users\demo"),
             CliAction::Ignore
         );
+    }
+
+    #[test]
+    fn build_patch_request_distinguishes_explicit_source_dir_from_default() {
+        let settings = FpsSettings {
+            output_dir: r"C:\Users\dataria\Videos\tiktok".into(),
+            ..FpsSettings::default()
+        };
+        let make_spec = |output_dir| PatchCliSpec {
+            path: r"C:\Temp\clip.mp4",
+            strategy: "x1t-haze",
+            fps: Some(60),
+            timescale: None,
+            profile: Some("tiktok"),
+            output_dir,
+            template: None,
+            overwrite: false,
+            normalize_audio: false,
+            fix_codec: false,
+            fix_vfr: false,
+            cap_bitrate: false,
+            cap_resolution: false,
+            tag_bt709: false,
+            scrub_metadata: false,
+        };
+
+        let req_empty = build_patch_request(&make_spec(Some("")), &settings).expect("empty dir");
+        assert_eq!(req_empty.out_dir, PathBuf::from(r"C:\Temp"));
+
+        let req_ws = build_patch_request(&make_spec(Some("   ")), &settings).expect("ws dir");
+        assert_eq!(req_ws.out_dir, PathBuf::from(r"C:\Temp"));
+
+        let req_none = build_patch_request(&make_spec(None), &settings).expect("none dir");
+        assert_eq!(
+            req_none.out_dir,
+            PathBuf::from(r"C:\Users\dataria\Videos\tiktok")
+        );
+
+        let req_custom =
+            build_patch_request(&make_spec(Some(r"D:\custom_out")), &settings).expect("custom");
+        assert_eq!(req_custom.out_dir, PathBuf::from(r"D:\custom_out"));
+    }
+
+    #[test]
+    fn update_stage_from_log_preserves_2pass_labels() {
+        let mut stage = String::from("Preparing");
+        update_stage_from_log(
+            &mut stage,
+            "Encoding with X1T Haze Pass 1/2 (libx264 faster, 16617k ABR)...",
+        );
+        assert_eq!(stage, "x264 Pass 1/2");
+
+        update_stage_from_log(&mut stage, "[libx264 @ 000001e4a412a040] using SAR=1/1");
+        assert_eq!(stage, "x264 Pass 1/2");
+
+        update_stage_from_log(
+            &mut stage,
+            "Encoding with X1T Haze Pass 2/2 (libx264 faster, 16617k ABR, AAC 164k)...",
+        );
+        assert_eq!(stage, "x264 Pass 2/2");
+
+        update_stage_from_log(&mut stage, "[libx264 @ 0000013fa38000c0] kb/s:16385.43");
+        assert_eq!(stage, "x264 Pass 2/2");
+
+        update_stage_from_log(&mut stage, "Executing X1T Haze...");
+        assert_eq!(stage, "Patching MP4");
+
+        let mut single_pass = String::from("Preparing");
+        update_stage_from_log(&mut single_pass, "Encoding with libx264 CRF 18...");
+        assert_eq!(single_pass, "CPU x264");
     }
 }

@@ -759,7 +759,7 @@ export function FpsTab({ lang, active = true }: { lang: Lang; active?: boolean }
             fps: fpsMode === "120" ? 120 : 60,
             timescale: fpsMode === "custom" ? Math.max(1, customTimescale) : null,
             profile,
-            outputDir: outputDir || null,
+            outputDir,
             template: template.trim() || null,
             overwrite,
             normalizeAudio,
