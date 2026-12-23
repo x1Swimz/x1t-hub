@@ -6,10 +6,13 @@
 
 ## 1. `x1t-haze` (`crates/x1t-fps/src/strategies.rs`, `patcher.rs`, `zilem.rs`)
 
-- **Pipeline:** Direct container-only (`direct: true`, default preset — ไม่เข้ารหัสใหม่)
-  - Patch ตรงผ่าน `build_haze` (`zilem.rs`): สร้างคอนเทนเนอร์ faststart single-mdat + clean audio tail (ไม่เขียน `TAIL_FRAME` ทับ sample เสียงท้าย และไม่รัน FFmpeg re-encode)
-  - ฟังก์ชัน `build_ffmpeg_args("x1t-haze")` / `build_haze_nvenc_ffmpeg_args` ใน `strategies.rs` ยังคงอยู่เป็น helper แต่ไม่ถูกเรียกใน `patch()` แล้ว
-  - เช่นเดียวกับ `zilem` (`direct: true`, label `"X1T Zilem"`, primary box) ที่ patch ตรงผ่าน `build_zilem(..., ZilemVariant::V1, ...)` โดยไม่เข้ารหัสใหม่ ส่วน `zilem-mobile` (`ZilemVariant::Tail`) ย้ายไปอยู่ใน dropdown `EXTRA_STRATEGIES`
+- **Pipeline:** 2-stage (`direct: false`, default preset)
+  - Stage 1: FFmpeg 2-pass software `libx264` ABR (`build_haze_pass_ffmpeg_args` ใน `strategies.rs`): `-preset faster -b:v 16617k -pass 1/-pass 2 -passlogfile <unique_temp_prefix>` (ไม่มี `-crf`/`-maxrate`/`-bufsize` VBV cap), `-profile:v high -level:v 4.2 -pix_fmt yuv420p -g 250 -keyint_min 25 -sc_threshold 40 -bf 3 -r 60 -fps_mode cfr`, รักษาความละเอียดต้นฉบับแบบเลขคู่ + `setsar=1`, Rec.709 `bt709` x3 + `tv` (แปลง `pc -> tv` อัตโนมัติ พร้อม `ffprobe` fallback เมื่อไฟล์ต้นฉบับไม่มี `colr` box), Pass 1 ใช้ `-an -f null <NUL|/dev/null>`, Pass 2 ใช้ `-bsf:v filter_units=remove_types=6` (strip NAL 6 SEI), `-c:a aac -b:a 164k -ar 48000 -ac 2` (ไม่มี `loudnorm`), `-movflags +faststart`
+  - 2-pass log cleanup: `PassLogGuard` (`patcher.rs`) สร้าง unique prefix ต่อ job ใน `std::env::temp_dir()` และลบ `<prefix>-0.log`, `<prefix>-0.log.mbtree`, และไฟล์ `.temp` เสมอเมื่อจบ/error/cancel (และลงทะเบียนกับ `TempTracker` ผ่าน `on_temp`)
+  - Stage 2: Patch ผ่าน `build_haze` (`zilem.rs`): สร้างคอนเทนเนอร์ faststart single-mdat + clean audio tail (ไม่เขียน `TAIL_FRAME` / ไม่มี `mdat #2` `SL+SR` / ไม่มี EOF `moov`)
+  - Progress mapping: Pass 1 (`0–45%`), check cancel ระหว่าง Pass 1 และ Pass 2, Pass 2 (`45–95%`), container stage (`95–100%`)
+  - ฟังก์ชัน `build_haze_nvenc_ffmpeg_args` ใน `strategies.rs` ยังคงอยู่เป็น helper แต่ไม่ถูกเรียกใน `patch()` แล้ว
+  - ส่วน `zilem` (`direct: true`, label `"X1T Zilem"`, primary box) ยังคง patch ตรงผ่าน `build_zilem(..., ZilemVariant::V1, ...)` โดยไม่เข้ารหัสใหม่ และ `zilem-mobile` (`ZilemVariant::Tail`) อยู่ใน dropdown `EXTRA_STRATEGIES`
 - **Tag / Constant:**
   - `HAZE_TAG = "X1T Hub | x1t-haze"` (`zilem.rs:16`)
   - `COPY_CHUNK = 1024 * 1024` (1 MB streaming buffer, `zilem.rs:32`)

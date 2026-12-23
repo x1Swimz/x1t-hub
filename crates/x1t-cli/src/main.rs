@@ -548,7 +548,6 @@ fn run_fps_patch(args: PatchArgs, settings: &FpsSettings) -> Result<i32> {
     let is_staging_strategy = active_strategy.name == "zilem"
         || active_strategy.name == "zilem-mobile"
         || active_strategy.name == "zilem-v3"
-        || active_strategy.name == "x1t-haze"
         || active_strategy.name == "tiktok-ts-remux";
     let fix_codec = resolve_bool_flag(args.fix_codec, args.no_fix_codec, settings.auto_fix_codec);
     let fix_vfr = resolve_bool_flag(args.fix_vfr, args.no_fix_vfr, settings.auto_fix_vfr);

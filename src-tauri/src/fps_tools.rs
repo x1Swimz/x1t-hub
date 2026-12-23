@@ -215,13 +215,39 @@ pub fn run_patch_in_process(
     let mut last_emit = Instant::now() - Duration::from_secs(1);
     let mut last_pct: f32 = -1.0;
 
-    let result = x1t_fps::patch_with_staging(
+    let temp_job_id = format!("fps-{}", uuid::Uuid::new_v4().simple());
+    let temp_hook = |tmp_path: &Path, register: bool| {
+        if let Some(handle) = app {
+            if let Some(mgr) = handle.try_state::<crate::batch_queue::BatchQueueManager>() {
+                if register {
+                    mgr.register_temp_path(&temp_job_id, tmp_path.to_path_buf());
+                } else {
+                    mgr.cleanup_temp_job(&temp_job_id);
+                }
+                return;
+            }
+        }
+        let mut tracker = crate::batch_queue::TempTracker::load(
+            crate::batch_queue::TempTracker::default_manifest_path(),
+        );
+        if register {
+            tracker.register(&temp_job_id, tmp_path.to_path_buf());
+        } else {
+            let _ = tracker.cleanup_job(&temp_job_id);
+        }
+    };
+
+    let result = x1t_fps::patcher::patch_with_staging_and_temp_hook(
         req,
         ff_paths.as_ref(),
         |ev| match ev {
             x1t_fps::PatchEvent::Log { message, .. } => {
                 if message.contains("h264_nvenc") && !message.contains("falling back") {
                     current_stage = "GPU NVENC".to_string();
+                } else if message.contains("Pass 1/2") {
+                    current_stage = "x264 Pass 1/2".to_string();
+                } else if message.contains("Pass 2/2") {
+                    current_stage = "x264 Pass 2/2".to_string();
                 } else if message.contains("libx264") {
                     current_stage = "CPU x264".to_string();
                 } else if message.contains("Executing ") {
@@ -253,6 +279,7 @@ pub fn run_patch_in_process(
         },
         None,
         None,
+        Some(&temp_hook),
     )
     .map_err(|e| e.to_string())?;
     let resp = FpsPatchResponse {

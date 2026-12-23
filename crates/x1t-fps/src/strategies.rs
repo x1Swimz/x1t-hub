@@ -52,7 +52,7 @@ pub fn get_strategy(name: &str) -> Result<StrategySpec> {
         "x1t-haze" => Ok(StrategySpec {
             name: "x1t-haze",
             label: "X1T Haze",
-            direct: true,
+            direct: false,
             force_1080: false,
         }),
         "bxd-pc" => Ok(StrategySpec {
@@ -244,6 +244,121 @@ pub fn build_haze_nvenc_ffmpeg_args(
     Ok(args)
 }
 
+pub const HAZE_VIDEO_BITRATE: &str = "16617k";
+
+pub fn haze_null_sink() -> &'static str {
+    if cfg!(windows) {
+        "NUL"
+    } else {
+        "/dev/null"
+    }
+}
+
+pub fn build_haze_pass_ffmpeg_args(
+    req: &PatchRequest,
+    info: &VideoInfo,
+    pass: u8,
+    passlogfile: &Path,
+    out: &Path,
+) -> Result<Vec<String>> {
+    if pass != 1 && pass != 2 {
+        return Err(X1tError::Usage(format!(
+            "x1t-haze pass must be 1 or 2, got {pass}"
+        )));
+    }
+    let src_s = req.src.to_string_lossy().into_owned();
+    let passlog_s = passlogfile.to_string_lossy().into_owned();
+    let vf = haze_vf_filter(info);
+    let mut args = vec![
+        "-hide_banner".into(),
+        "-nostats".into(),
+        "-y".into(),
+        "-i".into(),
+        src_s,
+        "-map".into(),
+        "0:v:0".into(),
+    ];
+    if pass == 2 {
+        args.extend(["-map".into(), "0:a:0?".into()]);
+    }
+    args.extend([
+        "-vf".into(),
+        vf.into(),
+        "-c:v".into(),
+        "libx264".into(),
+        "-preset".into(),
+        "faster".into(),
+        "-b:v".into(),
+        HAZE_VIDEO_BITRATE.into(),
+        "-pass".into(),
+        pass.to_string(),
+        "-passlogfile".into(),
+        passlog_s,
+        "-pix_fmt".into(),
+        "yuv420p".into(),
+        "-profile:v".into(),
+        "high".into(),
+        "-level:v".into(),
+        "4.2".into(),
+        "-g".into(),
+        "250".into(),
+        "-keyint_min".into(),
+        "25".into(),
+        "-sc_threshold".into(),
+        "40".into(),
+        "-bf".into(),
+        "3".into(),
+        "-r".into(),
+        "60".into(),
+        "-fps_mode".into(),
+        "cfr".into(),
+        "-color_primaries".into(),
+        "bt709".into(),
+        "-color_trc".into(),
+        "bt709".into(),
+        "-colorspace".into(),
+        "bt709".into(),
+        "-color_range".into(),
+        "tv".into(),
+    ]);
+    if pass == 1 {
+        args.extend([
+            "-an".into(),
+            "-progress".into(),
+            "pipe:1".into(),
+            "-f".into(),
+            "null".into(),
+            haze_null_sink().into(),
+        ]);
+    } else {
+        args.extend(["-bsf:v".into(), "filter_units=remove_types=6".into()]);
+        if info.has_audio {
+            args.extend([
+                "-c:a".into(),
+                "aac".into(),
+                "-b:a".into(),
+                "164k".into(),
+                "-ar".into(),
+                "48000".into(),
+                "-ac".into(),
+                "2".into(),
+            ]);
+        } else {
+            args.push("-an".into());
+        }
+        args.extend([
+            "-movflags".into(),
+            "+faststart".into(),
+            "-progress".into(),
+            "pipe:1".into(),
+            "-f".into(),
+            "mp4".into(),
+            out.to_string_lossy().into_owned(),
+        ]);
+    }
+    Ok(args)
+}
+
 pub fn build_ffmpeg_args(
     strategy: StrategySpec,
     req: &PatchRequest,
@@ -254,80 +369,9 @@ pub fn build_ffmpeg_args(
     let out_s = out.to_string_lossy().into_owned();
 
     match strategy.name {
-        "x1t-haze" => {
-            let vf = haze_vf_filter(info);
-            let mut args = vec![
-                "-hide_banner".into(),
-                "-nostats".into(),
-                "-y".into(),
-                "-i".into(),
-                src_s,
-                "-map".into(),
-                "0:v:0".into(),
-                "-map".into(),
-                "0:a:0?".into(),
-                "-vf".into(),
-                vf.into(),
-                "-c:v".into(),
-                "libx264".into(),
-                "-preset".into(),
-                "faster".into(),
-                "-crf".into(),
-                "9".into(),
-                "-maxrate".into(),
-                "50M".into(),
-                "-bufsize".into(),
-                "78M".into(),
-                "-profile:v".into(),
-                "high".into(),
-                "-level:v".into(),
-                "4.2".into(),
-                "-pix_fmt".into(),
-                "yuv420p".into(),
-                "-g".into(),
-                "250".into(),
-                "-bf".into(),
-                "3".into(),
-                "-r".into(),
-                "60".into(),
-                "-fps_mode".into(),
-                "cfr".into(),
-                "-color_primaries".into(),
-                "bt709".into(),
-                "-color_trc".into(),
-                "bt709".into(),
-                "-colorspace".into(),
-                "bt709".into(),
-                "-color_range".into(),
-                "tv".into(),
-                "-bsf:v".into(),
-                "filter_units=remove_types=6".into(),
-            ];
-            if info.has_audio {
-                args.extend([
-                    "-c:a".into(),
-                    "aac".into(),
-                    "-b:a".into(),
-                    "164k".into(),
-                    "-ar".into(),
-                    "48000".into(),
-                    "-ac".into(),
-                    "2".into(),
-                ]);
-            } else {
-                args.push("-an".into());
-            }
-            args.extend([
-                "-movflags".into(),
-                "+faststart".into(),
-                "-progress".into(),
-                "pipe:1".into(),
-                "-f".into(),
-                "mp4".into(),
-                out_s,
-            ]);
-            Ok(args)
-        }
+        "x1t-haze" => Err(X1tError::FileOrPatch(
+            "Strategy 'x1t-haze' uses 2-pass encoding; call build_haze_pass_ffmpeg_args.".into(),
+        )),
         "zilem" => {
             let mut args = vec![
                 "-hide_banner".into(),

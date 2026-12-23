@@ -126,8 +126,8 @@ const PRIMARY_STRATEGIES: Array<{ id: StrategyId; label: string; descEn: string;
   {
     id: "x1t-haze",
     label: "X1T Haze",
-    descEn: "Faststart container, clean audio tail (no re-encode)",
-    descTh: "คอนเทนเนอร์ faststart ไม่เข้ารหัสใหม่ (ค่าเริ่มต้น)",
+    descEn: "2-pass x264 16.6 Mbps (16617k), 60fps, clean AAC 164k",
+    descTh: "2-pass x264 16.6 Mbps (16617k), 60fps, เสียง AAC 164k (ค่าเริ่มต้น)",
   },
   {
     id: "zilem",
@@ -845,7 +845,6 @@ export function FpsTab({ lang, active = true }: { lang: Lang; active?: boolean }
   const latestDoneOutput =
     [...items].reverse().find((i) => i.status === "done" && Boolean(i.output))?.output ?? null;
   const requiresH264 =
-    strategy === "x1t-haze" ||
     strategy === "zilem" ||
     strategy === "zilem-mobile" ||
     strategy === "zilem-v3" ||

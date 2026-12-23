@@ -10,11 +10,14 @@ use x1t_fps::mp4::{
 };
 use x1t_fps::patcher::{
     backup_existing_output, output_base_for, output_path_for, patch, render_filename_template,
-    undo_job, PatchEvent,
+    undo_job, PassLogGuard, PatchEvent,
 };
 use x1t_fps::prober::probe_direct;
 use x1t_fps::profiles::evaluate_readiness;
-use x1t_fps::strategies::{build_ffmpeg_args, build_haze_nvenc_ffmpeg_args, get_strategy};
+use x1t_fps::strategies::{
+    build_ffmpeg_args, build_haze_nvenc_ffmpeg_args, build_haze_pass_ffmpeg_args, get_strategy,
+    haze_null_sink,
+};
 use x1t_fps::v4::{execute_v4, patch_video_track_timescale, MethodV4Config};
 use x1t_fps::verifier::{
     verify_atom_structure, verify_mobile_compatibility_bytes, verify_offsets_bytes,
@@ -708,7 +711,7 @@ fn haze_variant_builds_clean_faststart_and_strips_btrt() {
     let (tbl_ok, tbl_msg) = verify_sample_tables_bytes(&bytes);
     assert!(tbl_ok, "haze sample tables invalid: {tbl_msg:?}");
 
-    // Verify end-to-end direct container patch without FFmpeg
+    // Verify 2-stage x1t-haze requires FFmpeg via patch(), while pure-Rust build_haze works above.
     let out2 = dir.path().join("src_btrt_haze.mp4");
     let mut req = PatchRequest::with_defaults(
         src.clone(),
@@ -719,9 +722,11 @@ fn haze_variant_builds_clean_faststart_and_strips_btrt() {
     req.verify_after = true;
     req.overwrite = true;
     assert_eq!(output_base_for(&req), out2);
-    let res = patch(&req, None, |_| {}, None, None).expect("x1t-haze direct patch without ffmpeg");
-    assert_eq!(res.output, out2);
-    verify_haze_output(&src, &out2, HAZE_TAG).expect("verify direct haze");
+    let err = patch(&req, None, |_| {}, None, None).expect_err("x1t-haze requires ffmpeg");
+    assert!(
+        err.to_string().contains("requires FFmpeg"),
+        "unexpected error: {err}"
+    );
 
     // Verify zilem direct container patch without FFmpeg (ZilemVariant::V1)
     let mut zreq = PatchRequest::with_defaults(
@@ -842,9 +847,9 @@ fn haze_patches_interleaved_varying_size_audio_tail_in_place() {
 }
 
 #[test]
-fn haze_strategy_builds_quality_x264_ffmpeg_args() {
+fn haze_strategy_builds_2pass_abr_16617k_ffmpeg_args() {
     let haze = get_strategy("x1t-haze").expect("x1t-haze strategy");
-    assert!(haze.direct);
+    assert!(!haze.direct);
     assert_eq!(haze.label, "X1T Haze");
 
     let req = PatchRequest::with_defaults(
@@ -853,6 +858,8 @@ fn haze_strategy_builds_quality_x264_ffmpeg_args() {
         60_000,
         "x1t-haze".into(),
     );
+    let passlog = Path::new("tmp/x1t-haze-test-prefix");
+    let passlog_s = passlog.to_string_lossy().into_owned();
     let out = Path::new("out/haze-enc.mp4");
     let mut info = VideoInfo {
         path: PathBuf::from("input.mp4"),
@@ -879,23 +886,64 @@ fn haze_strategy_builds_quality_x264_ffmpeg_args() {
         file_size_bytes: Some(20_000_000),
     };
 
-    let args = build_ffmpeg_args(haze, &req, &info, out).expect("haze tv args");
+    assert!(build_ffmpeg_args(haze, &req, &info, out).is_err());
+    assert!(build_haze_pass_ffmpeg_args(&req, &info, 3, passlog, out).is_err());
+
     let has_pair =
         |list: &[String], k: &str, v: &str| list.windows(2).any(|w| w[0] == k && w[1] == v);
+    let tv_vf = "scale=trunc(iw/2)*2:trunc(ih/2)*2,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,setsar=1";
+    let pc_vf = "scale=trunc(iw/2)*2:trunc(ih/2)*2:in_range=pc:out_range=tv:out_color_matrix=bt709,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,setsar=1";
+
+    let pass1 = build_haze_pass_ffmpeg_args(&req, &info, 1, passlog, out).expect("haze pass 1");
     for (k, v) in [
-        (
-            "-vf",
-            "scale=trunc(iw/2)*2:trunc(ih/2)*2,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,setsar=1",
-        ),
+        ("-vf", tv_vf),
         ("-c:v", "libx264"),
         ("-preset", "faster"),
-        ("-crf", "9"),
-        ("-maxrate", "50M"),
-        ("-bufsize", "78M"),
+        ("-b:v", "16617k"),
+        ("-pass", "1"),
+        ("-passlogfile", passlog_s.as_str()),
         ("-profile:v", "high"),
         ("-level:v", "4.2"),
         ("-pix_fmt", "yuv420p"),
         ("-g", "250"),
+        ("-keyint_min", "25"),
+        ("-sc_threshold", "40"),
+        ("-bf", "3"),
+        ("-r", "60"),
+        ("-fps_mode", "cfr"),
+        ("-color_primaries", "bt709"),
+        ("-color_trc", "bt709"),
+        ("-colorspace", "bt709"),
+        ("-color_range", "tv"),
+        ("-f", "null"),
+    ] {
+        assert!(has_pair(&pass1, k, v), "missing {k} {v} in {pass1:?}");
+    }
+    assert!(pass1.iter().any(|a| a == "-an"));
+    assert_eq!(pass1.last().map(String::as_str), Some(haze_null_sink()));
+    for forbidden in ["-crf", "-maxrate", "-bufsize", "-af", "-tune", "-c:a"] {
+        assert!(
+            !pass1
+                .iter()
+                .any(|a| a == forbidden || a.contains("loudnorm")),
+            "unexpected {forbidden} in {pass1:?}"
+        );
+    }
+
+    let pass2 = build_haze_pass_ffmpeg_args(&req, &info, 2, passlog, out).expect("haze pass 2");
+    for (k, v) in [
+        ("-vf", tv_vf),
+        ("-c:v", "libx264"),
+        ("-preset", "faster"),
+        ("-b:v", "16617k"),
+        ("-pass", "2"),
+        ("-passlogfile", passlog_s.as_str()),
+        ("-profile:v", "high"),
+        ("-level:v", "4.2"),
+        ("-pix_fmt", "yuv420p"),
+        ("-g", "250"),
+        ("-keyint_min", "25"),
+        ("-sc_threshold", "40"),
         ("-bf", "3"),
         ("-r", "60"),
         ("-fps_mode", "cfr"),
@@ -910,31 +958,69 @@ fn haze_strategy_builds_quality_x264_ffmpeg_args() {
         ("-ac", "2"),
         ("-movflags", "+faststart"),
     ] {
-        assert!(has_pair(&args, k, v), "missing {k} {v} in {args:?}");
+        assert!(has_pair(&pass2, k, v), "missing {k} {v} in {pass2:?}");
     }
-    assert!(!args.iter().any(|a| a == "-af" || a.contains("loudnorm")));
+    for forbidden in ["-crf", "-maxrate", "-bufsize", "-af", "-tune"] {
+        assert!(
+            !pass2
+                .iter()
+                .any(|a| a == forbidden || a.contains("loudnorm")),
+            "unexpected {forbidden} in {pass2:?}"
+        );
+    }
 
     info.color_range = Some("pc".into());
-    let pc_args = build_ffmpeg_args(haze, &req, &info, out).expect("haze pc args");
-    assert!(has_pair(
-        &pc_args,
-        "-vf",
-        "scale=trunc(iw/2)*2:trunc(ih/2)*2:in_range=pc:out_range=tv:out_color_matrix=bt709,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,setsar=1"
-    ));
+    let pc_args = build_haze_pass_ffmpeg_args(&req, &info, 2, passlog, out).expect("haze pc args");
+    assert!(has_pair(&pc_args, "-vf", pc_vf));
 
     info.color_range = None;
     info.pix_fmt = Some("yuvj420p".into());
-    let yuvj_args = build_ffmpeg_args(haze, &req, &info, out).expect("haze yuvj args");
-    assert!(has_pair(
-        &yuvj_args,
-        "-vf",
-        "scale=trunc(iw/2)*2:trunc(ih/2)*2:in_range=pc:out_range=tv:out_color_matrix=bt709,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,setsar=1"
-    ));
+    let yuvj_args =
+        build_haze_pass_ffmpeg_args(&req, &info, 2, passlog, out).expect("haze yuvj args");
+    assert!(has_pair(&yuvj_args, "-vf", pc_vf));
 
     info.has_audio = false;
-    let no_audio = build_ffmpeg_args(haze, &req, &info, out).expect("haze no-audio args");
+    let no_audio =
+        build_haze_pass_ffmpeg_args(&req, &info, 2, passlog, out).expect("haze no-audio args");
     assert!(no_audio.iter().any(|a| a == "-an"));
     assert!(!no_audio.iter().any(|a| a == "-c:a"));
+}
+
+#[test]
+fn haze_pass_log_guard_cleans_up_logs_on_drop_and_error() {
+    let dir = TempDirGuard::new("x1t_haze_passlog");
+    let prefix = dir.path().join("job_abc123");
+    let log0 = PathBuf::from(format!("{}-0.log", prefix.to_string_lossy()));
+    let mbtree = PathBuf::from(format!("{}-0.log.mbtree", prefix.to_string_lossy()));
+    let log_temp = PathBuf::from(format!("{}-0.log.temp", prefix.to_string_lossy()));
+    let mbtree_temp = PathBuf::from(format!("{}-0.log.mbtree.temp", prefix.to_string_lossy()));
+
+    // Normal scope exit
+    {
+        let guard = PassLogGuard::new(prefix.clone());
+        assert_eq!(guard.prefix(), prefix.as_path());
+        fs::write(&log0, b"pass1 stats").expect("write log0");
+        fs::write(&mbtree, b"mbtree data").expect("write mbtree");
+        fs::write(&log_temp, b"partial log").expect("write log temp");
+        fs::write(&mbtree_temp, b"partial mbtree").expect("write mbtree temp");
+        assert!(log0.is_file() && mbtree.is_file());
+    }
+    assert!(!log0.exists());
+    assert!(!mbtree.exists());
+    assert!(!log_temp.exists());
+    assert!(!mbtree_temp.exists());
+
+    // Early error return
+    fn simulate_error(prefix: PathBuf, log0: &Path, mbtree: &Path) -> Result<(), &'static str> {
+        let _guard = PassLogGuard::new(prefix);
+        fs::write(log0, b"pass1 stats").expect("write log0");
+        fs::write(mbtree, b"mbtree data").expect("write mbtree");
+        Err("simulated cancel/error")
+    }
+    let res = simulate_error(prefix, &log0, &mbtree);
+    assert!(res.is_err());
+    assert!(!log0.exists());
+    assert!(!mbtree.exists());
 }
 
 #[test]
