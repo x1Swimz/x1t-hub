@@ -1161,7 +1161,7 @@ export default function DownloaderApp({
             onSelectView={selectView}
             activeQueueCount={activeQueueCount}
             onToggleTheme={handleToggleTheme}
-            versionText="v2.0.0"
+            versionText="v2.0.1"
           />
         )}
 

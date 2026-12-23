@@ -7,6 +7,29 @@ updated: 2026-12-23
 
 Root Obsidian hub for verified features, milestones, refactors, and bug fixes.
 
+## 2026-12-23 — [[2026-12-23-v2-0-1-release]]
+
+- Prepared clean `release/v2.0.1` branch from `main` (Option A): isolated `x1t-haze` 2-pass `libx264` ABR `16617k` upgrade plus Bug #1 (`ใช้ต้นทาง` output dir) and Bug #2 (`x264 Pass 1/2` / `2/2` stage label preservation), keeping all Blood PoC work safely on `exp/blood-fps-poc`.
+- Bumped version from `2.0.0` to `2.0.1` across `package.json`, `package-lock.json`, `Cargo.toml`, `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json`, `src/features/downloader/DownloaderApp.tsx`, and `src/features/downloader/components/Sidebar.tsx`.
+- **Verification:** `.\scripts\qc.ps1` passed 8/8 gates (`135` workspace + `1` ignored, `68` `src-tauri`, `0` failed); `.\scripts\qc.ps1 -Build` passed 8/8 gates and built `X1T Hub_2.0.1_x64-setup.exe` (`61,746,369` B, `58.89 MiB`, SHA-256 `4560263E8000FB4D9EC3AF6C30F42179268E4534562EC3A245A06FFF992B672D`) + `x1t-hub.exe` (`10,114,048` B, `9.65 MiB`, SHA-256 `B664A0FAD93E18322C96F540B2059DE7AC31D98403F757D31DCFFA0A94CB4BD6`), exiting `1` at updater `.sig` signing (`TAURI_SIGNING_PRIVATE_KEY` unset).
+- **Modules:** [[x1t-fps]], [[x1t-cli]], [[FpsTab]]
+
+## 2026-12-23 — [[2026-12-23-fix-haze-gui-outdir-and-stage]]
+
+- Fixed `ใช้ต้นทาง` output-directory fallback bug (`src/features/fps/FpsTab.tsx`, `src-tauri/src/fps_tools.rs`): `FpsTab.tsx` sends `outputDir` verbatim (`""` instead of `null`), and `build_patch_request` maps `Some("")`/`Some("   ")` explicitly to source parent while keeping `None` fallback to `settings.output_dir`.
+- Extracted `update_stage_from_log` in `src-tauri/src/fps_tools.rs` so `"libx264"` stderr lines no longer overwrite `"x264 Pass 1/2"` / `"x264 Pass 2/2"` back to `"CPU x264"`, while keeping `"Patching MP4"` and 1-pass `"CPU x264"` transitions intact.
+- Added 2 unit tests in `src-tauri/src/fps_tools.rs` (`build_patch_request_distinguishes_explicit_source_dir_from_default`, `update_stage_from_log_preserves_2pass_labels`).
+- **Verification:** `cargo test --manifest-path src-tauri/Cargo.toml fps_tools` (`10 passed; 0 failed`); `.\scripts\qc.ps1` passed 8/8 gates (`68` `src-tauri` tests passed; `0` failed; `-Build` skipped).
+- **Modules:** [[FpsTab]], [[x1t-fps]]
+
+## 2026-12-23 — [[2026-12-23-x1t-haze-2pass-16617k]]
+
+- Updated existing default preset `x1t-haze` in-place to 2-stage 2-pass software `libx264` ABR (`direct: false`, `-preset faster -b:v 16617k`, `-g 250 -keyint_min 25 -sc_threshold 40 -bf 3`, no `-crf`/`-maxrate`/`-bufsize`), preserving source even dimensions + `setsar=1`, `60 fps` CFR, `bt709`/`tv` with `ffprobe` `color_range` fallback, SEI strip, AAC `164k` `48 kHz` stereo (no `loudnorm`), and clean `build_haze` container stage (`ftyp -> moov -> free (8 B) -> mdat`).
+- Added RAII `PassLogGuard` (`-0.log`, `-0.log.mbtree`, `.temp` variants) and `RemoveOnDrop` for `.haze-enc.mp4` registered via `on_temp`/`TempTracker`, plus cancel check between Pass 1 and Pass 2 and `0–45%` / `45–95%` / `95–100%` progress mapping with `x264 Pass 1/2` / `x264 Pass 2/2` labels.
+- Removed `x1t-haze` from staging/`requiresH264`, updated `FpsTab.tsx` copy and `mp4-patcher.md`, kept all other presets intact, and updated/added `x1t-fps` tests incl. `haze_pass_log_guard_cleans_up_logs_on_drop_and_error`.
+- **Verification:** `cargo test -p x1t-fps` (`31` passed); `.\scripts\qc.ps1` passed 8/8 gates (`135` workspace + `1` ignored, `66` `src-tauri`, `0` failed, `0` workspace clippy warnings); real 2s `1080x1920` 60fps smoke encode passed `ffprobe`, `ebur128` (`rc=0`), `x264` SEI 2-pass match, `ftyp -> moov -> free(8) -> mdat`, `NAL 6` stripped, and `0` leftover temp logs (`-Build` skipped).
+- **Modules:** [[x1t-fps]], [[x1t-cli]], [[FpsTab]]
+
 ## 2026-12-23 — [[2026-12-23-proptest-pool-vram-cache-and-cq-fix]]
 
 - Added `proptest` suites across `x1t-fps`, `x1t-blur`, `x1t-smooth`, `x1t-ud`, and `src-tauri`, wrote `docs/invariants-and-proofs.md`, and fixed 7 counterexamples (`mp4.rs`, `accumulator.rs`, `weights.rs`, `settings.rs`, `batch_queue.rs`, `subtitles.rs`, `workflow.rs`).
