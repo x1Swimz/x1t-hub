@@ -121,6 +121,8 @@ struct PatchArgs {
     timescale: Option<u32>,
     #[arg(long)]
     strategy: Option<String>,
+    #[arg(long, default_value = "cpu-2pass")]
+    haze_mode: String,
     #[arg(long)]
     template: Option<String>,
     #[arg(long, conflicts_with = "platforms")]
@@ -516,6 +518,12 @@ fn run_fps_patch(args: PatchArgs, settings: &FpsSettings) -> Result<i32> {
         .clone()
         .unwrap_or_else(|| settings.strategy.clone());
     let active_strategy = get_strategy(&strategy_name)?;
+    let haze_mode = x1t_core::fps_types::HazeMode::parse(&args.haze_mode).ok_or_else(|| {
+        x1t_core::X1tError::Usage(format!(
+            "invalid --haze-mode '{}'; expected direct, nvenc, or cpu-2pass",
+            args.haze_mode
+        ))
+    })?;
 
     let mut filename_template = if let Some(ref tpl) = args.template {
         tpl.clone()
@@ -632,6 +640,7 @@ fn run_fps_patch(args: PatchArgs, settings: &FpsSettings) -> Result<i32> {
             );
             req.filename_template = filename_template.clone();
             req.platform_profile = target.clone();
+            req.haze_mode = haze_mode;
             req.overwrite = overwrite;
             req.auto_rename = auto_rename;
             req.auto_normalize_audio = norm_audio;

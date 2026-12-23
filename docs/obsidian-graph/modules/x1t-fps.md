@@ -19,6 +19,8 @@ MP4/MOV metadata and dual-audio container patcher crate (`crates/x1t-fps`) suppo
 
 ## Changelog
 
+- [[2026-12-23-align-x1t-haze-with-zilem]] — Delegated `build_haze`/`verify_haze_output` to `build_zilem(V1)`/`verify_zilem_output` (removed ~643 lines of duplicated faststart container code + dead `TopBox.header_size`) and added lossless `build_haze_direct_strip_ffmpeg_args` (`-c copy -bsf:v filter_units=remove_types=6`) for `HazeMode::Direct` with `RemoveOnDrop` + `TempTracker`.
+- [[2026-12-23-x1t-haze-3-modes]] — Re-exported `HazeMode`, updated `build_haze_nvenc_ffmpeg_args` to `p5`/`hq`/`multipass fullres`/`16617k` (`26700k`/`33234k`), added `run_haze_nvenc_with_fallback` (cancel-safe CPU fallback), extracted `run_haze_cpu_2pass`, wired `HazeMode::Direct` (strict H.264, no FFmpeg), and added 2 engine tests.
 - [[2026-12-23-x1t-haze-2pass-16617k]] — Upgraded `x1t-haze` in-place to 2-stage 2-pass `libx264` ABR `16617k` (no VBV), added `PassLogGuard` + `RemoveOnDrop` cleanup, inter-pass cancel check, `0–45%`/`45–95%`/`95–100%` progress, and `ffprobe` `color_range` fallback while keeping `build_haze` clean and other presets untouched.
 - [[2026-12-23-proptest-pool-vram-cache-and-cq-fix]] — Fixed overflow-safe `gcd_u128` / `round_half_up` and checked `i128` bounds in `mp4.rs`; added `crates/x1t-fps/tests/property_invariants.rs` (`5` tests) and `prop_zilem_stco_to_co64_upgrade_threshold` in `zilem.rs`.
 - [[2026-12-19-zilem-haze-direct-primary]] — Switched both `zilem` (`label: "X1T Zilem"`) and `x1t-haze` (`label: "X1T Haze"`) back to `direct: true` container-only patching (`build_zilem` V1 / `build_haze`), removed Stage 1 FFmpeg encode from `patch()`, and restored `zilem` + `x1t-haze` in `patch_with_staging` / `remux_mp4`.

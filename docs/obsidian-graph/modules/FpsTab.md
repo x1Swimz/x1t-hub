@@ -18,6 +18,7 @@ FPS Patcher Studio frontend tab (`src/features/fps/FpsTab.tsx`) controlling stra
 
 ## Changelog
 
+- [[2026-12-23-x1t-haze-3-modes]] — Added dedicated 2-row `X1T Haze` mode card (`Direct (ไม่เข้ารหัสใหม่)` / `Re-encode (16.6 Mbps)` + `GPU (NVENC)` / `CPU (x264 2-pass)` with dimmed disabled state in `Direct`), live `hazeMode` IPC forwarding, dynamic preset subtitle / `Container mode` tile, and H.264-only warning scoping for `Direct`.
 - [[2026-12-23-fix-haze-gui-outdir-and-stage]] — Sent `outputDir` verbatim (`""` instead of `null`) from `patchList` so `ใช้ต้นทาง` overrides `settings.output_dir` without mutating `settings.json` when Watch Folder is off.
 - [[2026-12-23-x1t-haze-2pass-16617k]] — Updated `x1t-haze` card description to `2-pass x264 16.6 Mbps (16617k), 60fps, clean AAC 164k` and removed `x1t-haze` from `requiresH264`.
 - [[2026-12-23-proptest-pool-vram-cache-and-cq-fix]] — Switched viewport-breakpoint grids to `.x1t-cq-*` container queries inside `.x1t-stage` so cards render cleanly at un-maximized `1180x820`.

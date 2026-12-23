@@ -1,6 +1,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
-use x1t_core::fps_types::{PatchRequest, VideoInfo};
+use std::sync::atomic::AtomicBool;
+use x1t_core::error::X1tError;
+use x1t_core::fps_types::{HazeMode, PatchRequest, VideoInfo};
 use x1t_core::history::{load_history, record_job};
 use x1t_fps::bxd::{execute_bxd, execute_x1t_bxd, BxdConfig, SILENT_AAC_FRAME_COUNT};
 use x1t_fps::colr::{sanitize, ColorStatus};
@@ -10,13 +12,13 @@ use x1t_fps::mp4::{
 };
 use x1t_fps::patcher::{
     backup_existing_output, output_base_for, output_path_for, patch, render_filename_template,
-    undo_job, PassLogGuard, PatchEvent,
+    run_haze_nvenc_with_fallback, undo_job, PassLogGuard, PatchEvent,
 };
 use x1t_fps::prober::probe_direct;
 use x1t_fps::profiles::evaluate_readiness;
 use x1t_fps::strategies::{
-    build_ffmpeg_args, build_haze_nvenc_ffmpeg_args, build_haze_pass_ffmpeg_args, get_strategy,
-    haze_null_sink,
+    build_ffmpeg_args, build_haze_direct_strip_ffmpeg_args, build_haze_nvenc_ffmpeg_args,
+    build_haze_pass_ffmpeg_args, get_strategy, haze_null_sink,
 };
 use x1t_fps::v4::{execute_v4, patch_video_track_timescale, MethodV4Config};
 use x1t_fps::verifier::{
@@ -701,15 +703,30 @@ fn haze_variant_builds_clean_faststart_and_strips_btrt() {
     let out = dir.path().join("out_haze.mp4");
     let stats = build_haze(&src, &out, HAZE_TAG, None, |_| {}).expect("build_haze");
     assert!(stats.trailer.is_empty());
-    assert_eq!(stats.audio_chunks_after, stats.audio_chunks_before);
+    assert!(stats.new_track_id.is_some());
+    assert_eq!(stats.audio_chunks_after, stats.audio_chunks_before + 2);
+    assert_eq!(stats.audio_samples_after, stats.audio_samples_before + 17);
     verify_haze_output(&src, &out, HAZE_TAG).expect("verify_haze_output");
 
     let bytes = fs::read(&out).expect("read out_haze");
-    assert!(verify_atom_structure(&out).expect("struct").faststart);
+    let top = parse_raw_atoms(&bytes, 0, None);
+    let types: Vec<&[u8]> = top.iter().map(|a| a.typ.as_slice()).collect();
+    assert_eq!(types, vec![b"ftyp", b"mdat", b"free", b"mdat", b"moov"]);
+    assert_eq!(top[3].size, 110);
+    assert!(bytes[top[4].start..].windows(4).any(|w| w == b"btrt"));
     let (off_ok, off_msg) = verify_offsets_bytes(&bytes);
     assert!(off_ok, "haze offsets invalid: {off_msg:?}");
     let (tbl_ok, tbl_msg) = verify_sample_tables_bytes(&bytes);
     assert!(tbl_ok, "haze sample tables invalid: {tbl_msg:?}");
+
+    // Verify exact container parity with build_zilem (V1) aside from the preset tag string
+    let zout = dir.path().join("out_zilem_cmp.mp4");
+    let zstats = build_zilem(&src, &zout, HAZE_TAG, ZilemVariant::V1, None, None, |_| {})
+        .expect("build_zilem parity");
+    assert_eq!(stats.output_size, zstats.output_size);
+    assert_eq!(stats.moov_size, zstats.moov_size);
+    assert_eq!(stats.new_track_id, zstats.new_track_id);
+    assert_eq!(bytes, fs::read(&zout).expect("read zout"));
 
     // Verify 2-stage x1t-haze requires FFmpeg via patch(), while pure-Rust build_haze works above.
     let out2 = dir.path().join("src_btrt_haze.mp4");
@@ -832,7 +849,8 @@ fn haze_patches_interleaved_varying_size_audio_tail_in_place() {
     let out = dir.path().join("interleaved_haze.mp4");
     let stats = build_haze(&src, &out, HAZE_TAG, None, |_| {}).expect("build_haze");
     assert_eq!(stats.audio_chunks_before, 4);
-    assert_eq!(stats.audio_chunks_after, 4);
+    assert_eq!(stats.audio_chunks_after, 6);
+    assert_eq!(stats.audio_samples_after, stats.audio_samples_before + 17);
     verify_haze_output(&src, &out, HAZE_TAG).expect("verify interleaved haze");
 
     let out_bytes = fs::read(&out).expect("read interleaved out");
@@ -842,8 +860,11 @@ fn haze_patches_interleaved_varying_size_audio_tail_in_place() {
     assert!(tbl_ok, "sample tables invalid: {tbl_msg:?}");
 
     let top = parse_raw_atoms(&out_bytes, 0, None);
-    let out_mdat = &out_bytes[top[3].start + top[3].header_size..top[3].start + top[3].size];
+    let out_mdat = &out_bytes[top[1].start + top[1].header_size..top[1].start + top[1].size];
     assert_eq!(out_mdat, mdat_payload.as_slice());
+    assert_eq!(top[3].typ, *b"mdat");
+    assert_eq!(top[3].size, 110);
+    assert_eq!(top[4].typ, *b"moov");
 }
 
 #[test]
@@ -1142,23 +1163,194 @@ fn haze_nvenc_args_include_gpu_encoder_and_color_tags() {
         |list: &[String], k: &str, v: &str| list.windows(2).any(|w| w[0] == k && w[1] == v);
     for (k, v) in [
         ("-c:v", "h264_nvenc"),
-        ("-preset", "p4"),
+        ("-preset", "p5"),
+        ("-tune", "hq"),
         ("-rc", "vbr"),
-        ("-cq", "14"),
-        ("-b:v", "0"),
-        ("-maxrate", "50M"),
-        ("-bufsize", "78M"),
+        ("-multipass", "fullres"),
+        ("-b:v", "16617k"),
+        ("-maxrate", "26700k"),
+        ("-bufsize", "33234k"),
+        ("-spatial-aq", "1"),
+        ("-temporal-aq", "1"),
+        ("-rc-lookahead", "32"),
+        ("-profile:v", "high"),
+        ("-level:v", "4.2"),
+        ("-pix_fmt", "yuv420p"),
+        ("-g", "250"),
+        ("-bf", "3"),
+        ("-r", "60"),
+        ("-fps_mode", "cfr"),
         ("-color_primaries", "bt709"),
         ("-color_trc", "bt709"),
         ("-colorspace", "bt709"),
         ("-color_range", "tv"),
         ("-bsf:v", "filter_units=remove_types=6"),
+        ("-c:a", "aac"),
+        ("-b:a", "164k"),
+        ("-ar", "48000"),
+        ("-ac", "2"),
+        ("-movflags", "+faststart"),
         ("-progress", "pipe:1"),
     ] {
         assert!(has_pair(&args, k, v), "missing {k} {v} in {args:?}");
+    }
+    for forbidden in ["-cq", "-af"] {
+        assert!(
+            !args
+                .iter()
+                .any(|a| a == forbidden || a.contains("loudnorm")),
+            "unexpected {forbidden} in {args:?}"
+        );
     }
 
     info.has_audio = false;
     let no_audio = build_haze_nvenc_ffmpeg_args(&req, &info, out).expect("haze nvenc no audio");
     assert!(no_audio.iter().any(|a| a == "-an"));
+    assert!(!no_audio.iter().any(|a| a == "-c:a"));
+}
+
+#[test]
+fn haze_direct_mode_runs_without_ffmpeg_and_rejects_non_h264() {
+    let dir = TempDirGuard::new("x1t_haze_direct");
+    let src_h264 = dir.path().join("src_h264.mp4");
+    let h264_bytes = build_synthetic_mp4(false);
+    fs::write(&src_h264, &h264_bytes).expect("write h264 src");
+
+    let mut req = PatchRequest::with_defaults(
+        src_h264.clone(),
+        dir.path().to_path_buf(),
+        60_000,
+        "x1t-haze".into(),
+    );
+    req.haze_mode = HazeMode::Direct;
+    req.verify_after = true;
+    req.overwrite = true;
+
+    let res = patch(&req, None, |_| {}, None, None).expect("haze direct without ffmpeg");
+    assert!(res.output.is_file());
+    verify_haze_output(&src_h264, &res.output, HAZE_TAG).expect("verify direct haze output");
+
+    // Mutate sample entry codec in stsd (inside moov, not ftyp brand) from avc1 to hvc1
+    let mut hevc_bytes = h264_bytes;
+    let moov_pos = hevc_bytes
+        .windows(4)
+        .position(|w| w == b"moov")
+        .expect("moov box");
+    let rel_avc = hevc_bytes[moov_pos..]
+        .windows(4)
+        .position(|w| w == b"avc1")
+        .expect("avc1 sample entry");
+    let avc_pos = moov_pos + rel_avc;
+    hevc_bytes[avc_pos..avc_pos + 4].copy_from_slice(b"hvc1");
+    let src_hevc = dir.path().join("src_hevc.mp4");
+    fs::write(&src_hevc, &hevc_bytes).expect("write hevc src");
+
+    req.src = src_hevc;
+    let err = patch(&req, None, |_| {}, None, None).expect_err("direct rejects non-h264");
+    let msg = err.to_string();
+    assert!(
+        msg.contains("Direct mode requires an H.264 source") && msg.contains("Re-encode"),
+        "unexpected error: {msg}"
+    );
+}
+
+#[test]
+fn haze_direct_strip_args_use_lossless_copy_and_remove_sei() {
+    let args = build_haze_direct_strip_ffmpeg_args(
+        Path::new("input.mp4"),
+        Path::new("out/haze-direct.mp4"),
+    );
+    let has_pair = |k: &str, v: &str| args.windows(2).any(|w| w[0] == k && w[1] == v);
+    for (k, v) in [
+        ("-map", "0:v:0"),
+        ("-map", "0:a:0"),
+        ("-c", "copy"),
+        ("-bsf:v", "filter_units=remove_types=6"),
+        ("-movflags", "+faststart"),
+        ("-progress", "pipe:1"),
+        ("-f", "mp4"),
+    ] {
+        assert!(has_pair(k, v), "missing {k} {v} in {args:?}");
+    }
+    for forbidden in ["-c:v", "-c:a", "-b:v", "-crf"] {
+        assert!(
+            !args.iter().any(|a| a == forbidden),
+            "unexpected re-encode arg {forbidden} in {args:?}"
+        );
+    }
+}
+
+#[test]
+fn haze_nvenc_fallback_runs_cpu_on_error_but_not_on_cancel() {
+    let cancel_false = AtomicBool::new(false);
+    let cancel_true = AtomicBool::new(true);
+
+    // 1) NVENC succeeds -> Ok(true), CPU not invoked
+    let mut state = (false, Vec::<String>::new());
+    let used_nvenc = run_haze_nvenc_with_fallback(
+        Some(&cancel_false),
+        &mut state,
+        |_| Ok(()),
+        |(cpu_called, _)| {
+            *cpu_called = true;
+            Ok(())
+        },
+        |(_, logs), msg| logs.push(msg.to_string()),
+    )
+    .expect("nvenc ok");
+    assert!(used_nvenc);
+    assert!(!state.0);
+    assert!(state.1.is_empty());
+
+    // 2) NVENC fails without cancel -> falls back to CPU, Ok(false)
+    let mut state = (false, Vec::<String>::new());
+    let used_nvenc = run_haze_nvenc_with_fallback(
+        Some(&cancel_false),
+        &mut state,
+        |_| Err(X1tError::FileOrPatch("no NVENC device".into())),
+        |(cpu_called, _)| {
+            *cpu_called = true;
+            Ok(())
+        },
+        |(_, logs), msg| logs.push(msg.to_string()),
+    )
+    .expect("cpu fallback ok");
+    assert!(!used_nvenc);
+    assert!(state.0);
+    assert!(state
+        .1
+        .iter()
+        .any(|m| m.contains("falling back to CPU x264 2-pass")));
+
+    // 3) Explicit Cancelled error -> no CPU fallback
+    let mut cpu_called = false;
+    let err = run_haze_nvenc_with_fallback(
+        Some(&cancel_false),
+        &mut cpu_called,
+        |_| Err(X1tError::Cancelled),
+        |called| {
+            *called = true;
+            Ok(())
+        },
+        |_, _| {},
+    )
+    .expect_err("cancelled");
+    assert!(matches!(err, X1tError::Cancelled));
+    assert!(!cpu_called);
+
+    // 4) Non-zero exit while cancel flag is set -> no CPU fallback
+    let mut cpu_called = false;
+    let err = run_haze_nvenc_with_fallback(
+        Some(&cancel_true),
+        &mut cpu_called,
+        |_| Err(X1tError::FileOrPatch("killed".into())),
+        |called| {
+            *called = true;
+            Ok(())
+        },
+        |_, _| {},
+    )
+    .expect_err("cancelled via flag");
+    assert!(matches!(err, X1tError::Cancelled));
+    assert!(!cpu_called);
 }

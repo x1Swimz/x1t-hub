@@ -140,6 +140,7 @@ pub async fn checker_best_times(
 pub struct FpsPatchOpts {
     pub path: String,
     pub strategy: String,
+    pub haze_mode: Option<String>,
     pub fps: Option<u32>,
     pub timescale: Option<u32>,
     pub profile: Option<String>,
@@ -166,6 +167,7 @@ pub async fn fps_patch(
         &PatchCliSpec {
             path: &opts.path,
             strategy: &opts.strategy,
+            haze_mode: opts.haze_mode.as_deref(),
             fps: opts.fps,
             timescale: opts.timescale,
             profile: opts.profile.as_deref(),

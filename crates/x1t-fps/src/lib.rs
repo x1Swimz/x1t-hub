@@ -22,6 +22,7 @@ pub use ffmpeg::{locate_ffmpeg, locate_ffmpeg_paths, FFmpegPaths};
 pub use patcher::{patch, patch_with_staging, undo_job, PatchEvent};
 pub use prober::probe;
 pub use profiles::evaluate_readiness;
+pub use x1t_core::fps_types::HazeMode;
 
 /// Probe a video file using direct MP4/MOV atom parsing first, falling back to `ffprobe` if needed.
 pub fn probe_file(path: &Path, custom_ffmpeg_dir: Option<&Path>) -> Result<VideoInfo> {

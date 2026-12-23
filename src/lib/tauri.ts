@@ -1,3 +1,5 @@
+export type HazeMode = "direct" | "nvenc" | "cpu-2pass";
+
 type DragDropPayload = { type: string; paths?: string[] };
 
 export interface TauriWindowHandle {

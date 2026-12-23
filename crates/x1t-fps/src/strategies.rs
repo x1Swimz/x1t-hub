@@ -182,17 +182,25 @@ pub fn build_haze_nvenc_ffmpeg_args(
         "-c:v".into(),
         "h264_nvenc".into(),
         "-preset".into(),
-        "p4".into(),
+        "p5".into(),
+        "-tune".into(),
+        "hq".into(),
         "-rc".into(),
         "vbr".into(),
-        "-cq".into(),
-        "14".into(),
+        "-multipass".into(),
+        "fullres".into(),
         "-b:v".into(),
-        "0".into(),
+        HAZE_VIDEO_BITRATE.into(),
         "-maxrate".into(),
-        "50M".into(),
+        "26700k".into(),
         "-bufsize".into(),
-        "78M".into(),
+        "33234k".into(),
+        "-spatial-aq".into(),
+        "1".into(),
+        "-temporal-aq".into(),
+        "1".into(),
+        "-rc-lookahead".into(),
+        "32".into(),
         "-profile:v".into(),
         "high".into(),
         "-level:v".into(),
@@ -245,6 +253,32 @@ pub fn build_haze_nvenc_ffmpeg_args(
 }
 
 pub const HAZE_VIDEO_BITRATE: &str = "16617k";
+
+/// Lossless stream copy stripping H.264 NAL unit type 6 (SEI) for `HazeMode::Direct`.
+pub fn build_haze_direct_strip_ffmpeg_args(src: &Path, out: &Path) -> Vec<String> {
+    vec![
+        "-hide_banner".into(),
+        "-nostats".into(),
+        "-y".into(),
+        "-i".into(),
+        src.to_string_lossy().into_owned(),
+        "-map".into(),
+        "0:v:0".into(),
+        "-map".into(),
+        "0:a:0".into(),
+        "-c".into(),
+        "copy".into(),
+        "-bsf:v".into(),
+        "filter_units=remove_types=6".into(),
+        "-movflags".into(),
+        "+faststart".into(),
+        "-progress".into(),
+        "pipe:1".into(),
+        "-f".into(),
+        "mp4".into(),
+        out.to_string_lossy().into_owned(),
+    ]
+}
 
 pub fn haze_null_sink() -> &'static str {
     if cfg!(windows) {

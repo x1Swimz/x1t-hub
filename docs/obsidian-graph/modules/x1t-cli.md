@@ -17,6 +17,7 @@ Command-line interface (`crates/x1t-cli`) wrapping `x1t-fps`, `x1t-core`, and ba
 
 ## Changelog
 
+- [[2026-12-23-x1t-haze-3-modes]] — Added `--haze-mode <direct|nvenc|cpu-2pass>` (default `cpu-2pass`) on `fps patch` parsed via `HazeMode::parse`.
 - [[2026-12-23-x1t-haze-2pass-16617k]] — Removed `x1t-haze` from `is_staging_strategy` now that it executes 2-pass `libx264` ABR `16617k` encoding directly.
 - [[2026-12-19-zilem-haze-direct-primary]] — Added `"zilem"` and `"x1t-haze"` to `is_staging_strategy` to match their `direct: true` container-only mode.
 - [[2026-12-19-x1t-haze-2stage-x264-crf9]] — Removed `x1t-haze` from `is_staging_strategy` now that `x1t-haze` runs a 2-stage FFmpeg encode.

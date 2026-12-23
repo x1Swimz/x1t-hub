@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
-use x1t_core::fps_types::{PatchRequest, PatchResult, VideoInfo};
+use x1t_core::fps_types::{HazeMode, PatchRequest, PatchResult, VideoInfo};
 use x1t_core::history::{
     default_history_path, load_history, mark_rolled_back, read_history_file, record_job,
     replace_history_source, JobRecord,
@@ -26,7 +26,8 @@ use crate::preflight::{
 use crate::prober::{parse_probe, probe};
 use crate::profiles::get_profile;
 use crate::strategies::{
-    build_ffmpeg_args, build_haze_pass_ffmpeg_args, get_strategy, HAZE_VIDEO_BITRATE,
+    build_ffmpeg_args, build_haze_direct_strip_ffmpeg_args, build_haze_nvenc_ffmpeg_args,
+    build_haze_pass_ffmpeg_args, get_strategy, HAZE_VIDEO_BITRATE,
 };
 use crate::v4::{execute_v4, patch_video_track_timescale, MethodV4Config};
 use crate::verifier::{verify, verify_payload_integrity};
@@ -454,6 +455,156 @@ impl Drop for PassLogGuard {
     }
 }
 
+/// Run the `x1t-haze` NVENC encode closure, falling back to CPU x264 2-pass on failure
+/// only when cancellation has not been requested. Returns `Ok(true)` if NVENC succeeded
+/// and `Ok(false)` if the CPU fallback completed.
+pub fn run_haze_nvenc_with_fallback<Ctx, FNvenc, FCpu, FLog>(
+    cancel: Option<&AtomicBool>,
+    ctx: &mut Ctx,
+    run_nvenc: FNvenc,
+    run_cpu: FCpu,
+    mut on_log: FLog,
+) -> Result<bool>
+where
+    FNvenc: FnOnce(&mut Ctx) -> Result<()>,
+    FCpu: FnOnce(&mut Ctx) -> Result<()>,
+    FLog: FnMut(&mut Ctx, &str),
+{
+    match run_nvenc(ctx) {
+        Ok(()) => Ok(true),
+        Err(X1tError::Cancelled) => Err(X1tError::Cancelled),
+        Err(err) => {
+            if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                return Err(X1tError::Cancelled);
+            }
+            on_log(
+                ctx,
+                &format!("NVENC failed/unavailable ({err}) — falling back to CPU x264 2-pass"),
+            );
+            run_cpu(ctx)?;
+            Ok(false)
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_haze_cpu_2pass<FEmit>(
+    ff: &FFmpegPaths,
+    work_req: &PatchRequest,
+    work_before: &VideoInfo,
+    duration_s: f64,
+    encoded_tmp: &Path,
+    extra_args: &[String],
+    emit: &mut FEmit,
+    cancel: Option<&AtomicBool>,
+    force: Option<&AtomicBool>,
+    on_temp: Option<TempFileHook<'_>>,
+) -> Result<()>
+where
+    FEmit: FnMut(PatchEvent),
+{
+    let pass_guard = PassLogGuard::unique_in_temp();
+    if let Some(hook) = on_temp {
+        for log_path in pass_guard.log_paths() {
+            hook(log_path, true);
+        }
+    }
+
+    let pass1_args =
+        build_haze_pass_ffmpeg_args(work_req, work_before, 1, pass_guard.prefix(), encoded_tmp)?;
+    emit(PatchEvent::Log {
+        level: "INFO",
+        message: format!(
+            "Encoding with X1T Haze Pass 1/2 (libx264 faster, {HAZE_VIDEO_BITRATE} ABR)..."
+        ),
+    });
+    let mut stderr_tail = Vec::new();
+    let code1 = run_ffmpeg_streaming(
+        &ff.ffmpeg,
+        &pass1_args,
+        |is_stdout, line| {
+            if is_stdout {
+                if let Some(frac) = parse_progress(line, duration_s) {
+                    emit(PatchEvent::Progress((0.45 * frac).clamp(0.0, 0.45)));
+                }
+            } else {
+                stderr_tail.push(line.to_string());
+                if stderr_tail.len() > 15 {
+                    stderr_tail.remove(0);
+                }
+                emit(PatchEvent::Log {
+                    level: "DEBUG",
+                    message: line.to_string(),
+                });
+            }
+        },
+        cancel,
+        force,
+    )?;
+    if code1 != 0 {
+        let tail = stderr_tail
+            .last()
+            .map(|l| format!(": {l}"))
+            .unwrap_or_default();
+        return Err(X1tError::FileOrPatch(format!(
+            "ffmpeg haze pass 1 exited with code {code1}{tail}"
+        )));
+    }
+    if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+        return Err(X1tError::Cancelled);
+    }
+
+    let mut pass2_args =
+        build_haze_pass_ffmpeg_args(work_req, work_before, 2, pass_guard.prefix(), encoded_tmp)?;
+    if !extra_args.is_empty() {
+        let last = pass2_args.pop();
+        pass2_args.extend(extra_args.iter().cloned());
+        if let Some(l) = last {
+            pass2_args.push(l);
+        }
+    }
+    emit(PatchEvent::Log {
+        level: "INFO",
+        message: format!(
+            "Encoding with X1T Haze Pass 2/2 (libx264 faster, {HAZE_VIDEO_BITRATE} ABR, AAC 164k)..."
+        ),
+    });
+    stderr_tail.clear();
+    let code2 = run_ffmpeg_streaming(
+        &ff.ffmpeg,
+        &pass2_args,
+        |is_stdout, line| {
+            if is_stdout {
+                if let Some(frac) = parse_progress(line, duration_s) {
+                    emit(PatchEvent::Progress((0.45 + 0.50 * frac).clamp(0.45, 0.95)));
+                }
+            } else {
+                stderr_tail.push(line.to_string());
+                if stderr_tail.len() > 15 {
+                    stderr_tail.remove(0);
+                }
+                emit(PatchEvent::Log {
+                    level: "DEBUG",
+                    message: line.to_string(),
+                });
+            }
+        },
+        cancel,
+        force,
+    )?;
+    if code2 != 0 {
+        let tail = stderr_tail
+            .last()
+            .map(|l| format!(": {l}"))
+            .unwrap_or_default();
+        return Err(X1tError::FileOrPatch(format!(
+            "ffmpeg haze pass 2 exited with code {code2}{tail}"
+        )));
+    }
+    drop(pass_guard);
+    Ok(())
+}
+
 struct RemoveOnDrop(PathBuf);
 
 impl Drop for RemoveOnDrop {
@@ -489,7 +640,8 @@ where
     let is_ts = strategy.name.starts_with("tiktok-ts");
     let is_zilem = strategy.name.starts_with("zilem");
     let is_haze = strategy.name == "x1t-haze";
-    if !strategy.direct && paths.is_none() {
+    let haze_direct = is_haze && req.haze_mode == HazeMode::Direct;
+    if !strategy.direct && !haze_direct && paths.is_none() {
         return Err(X1tError::FileOrPatch(format!(
             "Strategy '{}' requires FFmpeg executable, but FFmpeg is not configured.",
             strategy.label
@@ -531,6 +683,13 @@ where
         return Err(X1tError::FileOrPatch(format!(
             "{} requires an H.264, H.265 (HEVC), or AV1 source; found '{}'.",
             strategy.label, before.codec
+        )));
+    }
+    if haze_direct && !before.codec.eq_ignore_ascii_case("h264") {
+        return Err(X1tError::FileOrPatch(format!(
+            "X1T Haze Direct mode requires an H.264 source; found '{}'. \
+             Switch X1T Haze to Re-encode (GPU NVENC or CPU x264 2-pass).",
+            before.codec
         )));
     }
     if (is_zilem || is_haze) && !before.has_audio {
@@ -721,160 +880,230 @@ where
 
         let mut _haze_enc_guard: Option<RemoveOnDrop> = None;
         if is_haze {
-            let ff = paths.ok_or_else(|| {
-                X1tError::FileOrPatch(format!(
-                    "Strategy '{}' requires FFmpeg executable, but FFmpeg is not configured.",
-                    strategy.label
-                ))
-            })?;
-            // probe_direct leaves color_range/pix_fmt unset when an MP4 omits a colr box.
-            if work_before.color_range.is_none() && ff.ffprobe.is_file() {
-                let src_s = work_src.to_string_lossy();
-                if let Ok(data) = run_ffprobe_json(
-                    &ff.ffprobe,
-                    &["-show_streams", "-show_format", &src_s],
-                    30.0,
-                ) {
-                    if let Ok(probed) = parse_probe(&work_src, &data) {
-                        work_before.color_range = probed.color_range;
-                        if work_before.pix_fmt.is_none() {
-                            work_before.pix_fmt = probed.pix_fmt;
+            if haze_direct {
+                let mut patch_base = 0.0;
+                let mut patch_span = 1.0;
+                if let Some(ff) = paths {
+                    let direct_tmp = tmp.with_extension("haze-direct.mp4");
+                    if let Some(hook) = on_temp {
+                        hook(&direct_tmp, true);
+                    }
+                    _haze_enc_guard = Some(RemoveOnDrop(direct_tmp.clone()));
+                    let strip_args = build_haze_direct_strip_ffmpeg_args(&work_src, &direct_tmp);
+                    emit(PatchEvent::Log {
+                        level: "INFO",
+                        message: "Direct Patch: stripping NAL 6 SEI (lossless stream copy)..."
+                            .into(),
+                    });
+                    let mut stderr_tail = Vec::new();
+                    let code = run_ffmpeg_streaming(
+                        &ff.ffmpeg,
+                        &strip_args,
+                        |is_stdout, line| {
+                            if is_stdout {
+                                if let Some(frac) = parse_progress(line, before.duration_s) {
+                                    emit(PatchEvent::Progress((0.50 * frac).clamp(0.0, 0.50)));
+                                }
+                            } else {
+                                stderr_tail.push(line.to_string());
+                                if stderr_tail.len() > 15 {
+                                    stderr_tail.remove(0);
+                                }
+                                emit(PatchEvent::Log {
+                                    level: "DEBUG",
+                                    message: line.to_string(),
+                                });
+                            }
+                        },
+                        cancel,
+                        force,
+                    )?;
+                    if code != 0 {
+                        let tail = stderr_tail
+                            .last()
+                            .map(|l| format!(": {l}"))
+                            .unwrap_or_default();
+                        return Err(X1tError::FileOrPatch(format!(
+                            "ffmpeg direct SEI strip exited with code {code}{tail}"
+                        )));
+                    }
+                    if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                        return Err(X1tError::Cancelled);
+                    }
+                    work_src = direct_tmp;
+                    patch_base = 0.50;
+                    patch_span = 0.50;
+                } else {
+                    emit(PatchEvent::Log {
+                        level: "WARN",
+                        message: "Direct Patch: FFmpeg not configured; skipping lossless NAL 6 SEI strip."
+                            .into(),
+                    });
+                }
+                emit(PatchEvent::Log {
+                    level: "INFO",
+                    message: format!("Executing {}...", strategy.label),
+                });
+                build_haze(&work_src, &tmp, HAZE_TAG, cancel, |ev| match ev {
+                    ZilemEvent::Progress(frac) => {
+                        emit(PatchEvent::Progress(
+                            (patch_base + patch_span * frac).clamp(0.0, 1.0),
+                        ));
+                    }
+                    ZilemEvent::Log(msg) => emit(PatchEvent::Log {
+                        level: "DEBUG",
+                        message: msg.to_string(),
+                    }),
+                })?;
+            } else {
+                let ff = paths.ok_or_else(|| {
+                    X1tError::FileOrPatch(format!(
+                        "Strategy '{}' requires FFmpeg executable, but FFmpeg is not configured.",
+                        strategy.label
+                    ))
+                })?;
+                // probe_direct leaves color_range/pix_fmt unset when an MP4 omits a colr box.
+                if work_before.color_range.is_none() && ff.ffprobe.is_file() {
+                    let src_s = work_src.to_string_lossy();
+                    if let Ok(data) = run_ffprobe_json(
+                        &ff.ffprobe,
+                        &["-show_streams", "-show_format", &src_s],
+                        30.0,
+                    ) {
+                        if let Ok(probed) = parse_probe(&work_src, &data) {
+                            work_before.color_range = probed.color_range;
+                            if work_before.pix_fmt.is_none() {
+                                work_before.pix_fmt = probed.pix_fmt;
+                            }
                         }
                     }
                 }
-            }
-            let encoded_tmp = tmp.with_extension("haze-enc.mp4");
-            let pass_guard = PassLogGuard::unique_in_temp();
-            if let Some(hook) = on_temp {
-                for log_path in pass_guard.log_paths() {
-                    hook(log_path, true);
+                let encoded_tmp = tmp.with_extension("haze-enc.mp4");
+                if let Some(hook) = on_temp {
+                    hook(&encoded_tmp, true);
                 }
-                hook(&encoded_tmp, true);
-            }
-            _haze_enc_guard = Some(RemoveOnDrop(encoded_tmp.clone()));
+                _haze_enc_guard = Some(RemoveOnDrop(encoded_tmp.clone()));
 
-            let mut work_req = req.clone();
-            work_req.src = work_src.clone();
+                let mut work_req = req.clone();
+                work_req.src = work_src.clone();
 
-            let pass1_args = build_haze_pass_ffmpeg_args(
-                &work_req,
-                &work_before,
-                1,
-                pass_guard.prefix(),
-                &encoded_tmp,
-            )?;
-            emit(PatchEvent::Log {
-                level: "INFO",
-                message: format!(
-                    "Encoding with X1T Haze Pass 1/2 (libx264 faster, {HAZE_VIDEO_BITRATE} ABR)..."
-                ),
-            });
-            let mut stderr_tail = Vec::new();
-            let code1 = run_ffmpeg_streaming(
-                &ff.ffmpeg,
-                &pass1_args,
-                |is_stdout, line| {
-                    if is_stdout {
-                        if let Some(frac) = parse_progress(line, before.duration_s) {
-                            emit(PatchEvent::Progress((0.45 * frac).clamp(0.0, 0.45)));
+                match req.haze_mode {
+                    HazeMode::Nvenc => {
+                        let mut nvenc_args =
+                            build_haze_nvenc_ffmpeg_args(&work_req, &work_before, &encoded_tmp)?;
+                        if !extra_args.is_empty() {
+                            let last = nvenc_args.pop();
+                            nvenc_args.extend(extra_args.iter().cloned());
+                            if let Some(l) = last {
+                                nvenc_args.push(l);
+                            }
                         }
-                    } else {
-                        stderr_tail.push(line.to_string());
-                        if stderr_tail.len() > 15 {
-                            stderr_tail.remove(0);
-                        }
-                        emit(PatchEvent::Log {
-                            level: "DEBUG",
-                            message: line.to_string(),
-                        });
+                        run_haze_nvenc_with_fallback(
+                            cancel,
+                            &mut emit,
+                            |emit| {
+                                emit(PatchEvent::Log {
+                                    level: "INFO",
+                                    message: format!(
+                                        "Encoding with X1T Haze (GPU NVENC {HAZE_VIDEO_BITRATE})..."
+                                    ),
+                                });
+                                let mut stderr_tail = Vec::new();
+                                let code = run_ffmpeg_streaming(
+                                    &ff.ffmpeg,
+                                    &nvenc_args,
+                                    |is_stdout, line| {
+                                        if is_stdout {
+                                            if let Some(frac) =
+                                                parse_progress(line, before.duration_s)
+                                            {
+                                                emit(PatchEvent::Progress(
+                                                    (0.95 * frac).clamp(0.0, 0.95),
+                                                ));
+                                            }
+                                        } else {
+                                            stderr_tail.push(line.to_string());
+                                            if stderr_tail.len() > 15 {
+                                                stderr_tail.remove(0);
+                                            }
+                                            emit(PatchEvent::Log {
+                                                level: "DEBUG",
+                                                message: line.to_string(),
+                                            });
+                                        }
+                                    },
+                                    cancel,
+                                    force,
+                                )?;
+                                if code != 0 {
+                                    let _ = fs::remove_file(&encoded_tmp);
+                                    let tail = stderr_tail
+                                        .last()
+                                        .map(|l| format!(": {l}"))
+                                        .unwrap_or_default();
+                                    return Err(X1tError::FileOrPatch(format!(
+                                        "h264_nvenc exited with code {code}{tail}"
+                                    )));
+                                }
+                                Ok(())
+                            },
+                            |emit| {
+                                let _ = fs::remove_file(&encoded_tmp);
+                                run_haze_cpu_2pass(
+                                    ff,
+                                    &work_req,
+                                    &work_before,
+                                    before.duration_s,
+                                    &encoded_tmp,
+                                    &extra_args,
+                                    emit,
+                                    cancel,
+                                    force,
+                                    on_temp,
+                                )
+                            },
+                            |emit, msg| {
+                                emit(PatchEvent::Log {
+                                    level: "WARN",
+                                    message: msg.to_string(),
+                                });
+                            },
+                        )?;
                     }
-                },
-                cancel,
-                force,
-            )?;
-            if code1 != 0 {
-                let tail = stderr_tail
-                    .last()
-                    .map(|l| format!(": {l}"))
-                    .unwrap_or_default();
-                return Err(X1tError::FileOrPatch(format!(
-                    "ffmpeg haze pass 1 exited with code {code1}{tail}"
-                )));
-            }
-            if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
-                return Err(X1tError::Cancelled);
-            }
-
-            let mut pass2_args = build_haze_pass_ffmpeg_args(
-                &work_req,
-                &work_before,
-                2,
-                pass_guard.prefix(),
-                &encoded_tmp,
-            )?;
-            if !extra_args.is_empty() {
-                let last = pass2_args.pop();
-                pass2_args.extend(extra_args.iter().cloned());
-                if let Some(l) = last {
-                    pass2_args.push(l);
-                }
-            }
-            emit(PatchEvent::Log {
-                level: "INFO",
-                message: format!(
-                    "Encoding with X1T Haze Pass 2/2 (libx264 faster, {HAZE_VIDEO_BITRATE} ABR, AAC 164k)..."
-                ),
-            });
-            stderr_tail.clear();
-            let code2 = run_ffmpeg_streaming(
-                &ff.ffmpeg,
-                &pass2_args,
-                |is_stdout, line| {
-                    if is_stdout {
-                        if let Some(frac) = parse_progress(line, before.duration_s) {
-                            emit(PatchEvent::Progress((0.45 + 0.50 * frac).clamp(0.45, 0.95)));
-                        }
-                    } else {
-                        stderr_tail.push(line.to_string());
-                        if stderr_tail.len() > 15 {
-                            stderr_tail.remove(0);
-                        }
-                        emit(PatchEvent::Log {
-                            level: "DEBUG",
-                            message: line.to_string(),
-                        });
+                    HazeMode::Cpu2Pass => {
+                        run_haze_cpu_2pass(
+                            ff,
+                            &work_req,
+                            &work_before,
+                            before.duration_s,
+                            &encoded_tmp,
+                            &extra_args,
+                            &mut emit,
+                            cancel,
+                            force,
+                            on_temp,
+                        )?;
                     }
-                },
-                cancel,
-                force,
-            )?;
-            if code2 != 0 {
-                let tail = stderr_tail
-                    .last()
-                    .map(|l| format!(": {l}"))
-                    .unwrap_or_default();
-                return Err(X1tError::FileOrPatch(format!(
-                    "ffmpeg haze pass 2 exited with code {code2}{tail}"
-                )));
-            }
-            drop(pass_guard);
-
-            work_src = encoded_tmp;
-            color_done = true;
-
-            emit(PatchEvent::Log {
-                level: "INFO",
-                message: format!("Executing {}...", strategy.label),
-            });
-            build_haze(&work_src, &tmp, HAZE_TAG, cancel, |ev| match ev {
-                ZilemEvent::Progress(frac) => {
-                    emit(PatchEvent::Progress((0.95 + 0.05 * frac).clamp(0.95, 1.0)));
+                    HazeMode::Direct => unreachable!("handled above"),
                 }
-                ZilemEvent::Log(msg) => emit(PatchEvent::Log {
-                    level: "DEBUG",
-                    message: msg.to_string(),
-                }),
-            })?;
+
+                work_src = encoded_tmp;
+                color_done = true;
+
+                emit(PatchEvent::Log {
+                    level: "INFO",
+                    message: format!("Executing {}...", strategy.label),
+                });
+                build_haze(&work_src, &tmp, HAZE_TAG, cancel, |ev| match ev {
+                    ZilemEvent::Progress(frac) => {
+                        emit(PatchEvent::Progress((0.95 + 0.05 * frac).clamp(0.95, 1.0)));
+                    }
+                    ZilemEvent::Log(msg) => emit(PatchEvent::Log {
+                        level: "DEBUG",
+                        message: msg.to_string(),
+                    }),
+                })?;
+            }
         } else if is_zilem {
             emit(PatchEvent::Log {
                 level: "INFO",
@@ -1135,7 +1364,7 @@ where
                 verify_haze_output(&work_src, &tmp, HAZE_TAG)?;
                 emit(PatchEvent::Log {
                     level: "OK",
-                    message: "[VERIFY] Haze faststart container fingerprint PASS".into(),
+                    message: "[VERIFY] Haze Zilem-V1 container fingerprint PASS".into(),
                 });
             } else if is_zilem {
                 if is_zilem_tail {
@@ -1349,7 +1578,9 @@ where
     let strat = get_strategy(&req.strategy)?;
     let is_zilem_direct =
         strat.name == "zilem" || strat.name == "zilem-mobile" || strat.name == "zilem-v3";
-    let needs_staging_strategy = is_zilem_direct || strat.name == "tiktok-ts-remux";
+    let is_haze_direct = strat.name == "x1t-haze" && req.haze_mode == HazeMode::Direct;
+    let needs_staging_strategy =
+        is_zilem_direct || is_haze_direct || strat.name == "tiktok-ts-remux";
     let any_fix = req.auto_fix_codec
         || req.auto_normalize_audio
         || req.auto_fix_vfr
@@ -1357,7 +1588,7 @@ where
         || req.auto_cap_resolution;
     // QuickTime .mov uses v1/v2 sound descriptions and `wave`-wrapped esds that Zilem
     // cannot read; remux to MP4 first so the audio sample entry is plain v0.
-    let remux_mp4 = is_zilem_direct
+    let remux_mp4 = (is_zilem_direct || is_haze_direct)
         && req
             .src
             .extension()

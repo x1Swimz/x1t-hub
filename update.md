@@ -7,6 +7,21 @@ updated: 2026-12-23
 
 Root Obsidian hub for verified features, milestones, refactors, and bug fixes.
 
+## 2026-12-23 — [[2026-12-23-align-x1t-haze-with-zilem]]
+
+- Aligned all 3 `x1t-haze` modes (`direct`, `nvenc`, `cpu-2pass`) with `X1T Zilem` V1 by delegating `build_haze`/`verify_haze_output` directly to `build_zilem(..., ZilemVariant::V1, None, ...)`/`verify_zilem_output(..., &[])` (`crates/x1t-fps/src/zilem.rs`, removing ~643 lines of duplicated faststart code and unused `TopBox.header_size`).
+- Added lossless `NAL 6` (SEI) stripping in `HazeMode::Direct` via `build_haze_direct_strip_ffmpeg_args` (`-c copy -bsf:v filter_units=remove_types=6 -movflags +faststart`, `.haze-direct.mp4` guarded by `RemoveOnDrop` + `TempTracker`).
+- **Verification & Build:** User verified `X1T Haze` Direct Upload works normally on TikTok. `.\scripts\qc.ps1 -Build` passed 8/8 gates (`136` workspace + `1` ignored, `70` `src-tauri`, `0` workspace clippy warnings) and rebuilt `X1T Hub_2.0.1_x64-setup.exe` (`61,756,923` B, `58.90 MiB`, SHA-256 `D1DCA79E65A7AE8B61EE3849681DE6F911082E25B8FE5B3940269CC4213A459B`) + `x1t-hub.exe` (`10,136,064` B, `9.67 MiB`, SHA-256 `0A004ED231D5EF8714121A3F68D508DD6D63F26D5408CDDA79C655012767752E`), exiting `1` at updater `.sig` signing (`TAURI_SIGNING_PRIVATE_KEY` unset). Prior 4-way 5s CLI parity test confirmed identical `ftyp -> free -> free(8) -> mdat -> mdat(110) -> moov`, `btrt=4`, `alt_desc=True`, `roll=True/True`, `v=1 a=2`, `a0_frames=253`, `nal6=0` on all 3 `x1t-haze` modes (with `non_sei_match=True` & `audio_prefix_match=True` on `direct`), `ebur128 exit=-22` (`SL+SR`) identical to `x1t-zilem`, and `0` leftover temp files.
+- **Modules:** [[x1t-fps]]
+
+## 2026-12-23 — [[2026-12-23-x1t-haze-3-modes]]
+
+- Added `HazeMode` (`direct`, `nvenc`, `cpu-2pass` `#[default]`) across `x1t-core`, `x1t-fps`, `x1t-cli` (`--haze-mode`), `src-tauri` (`commands.rs`, `fps_tools.rs`), and `src/lib/tauri.ts`.
+- Wired `Direct` (no FFmpeg, strict H.264 check, exact stream copy via `build_haze`), `GPU NVENC` (`h264_nvenc -preset p5 -tune hq -rc vbr -multipass fullres -b:v 16617k -maxrate 26700k -bufsize 33234k` + cancel-safe CPU fallback via `run_haze_nvenc_with_fallback`), and existing `CPU x264 2-pass`.
+- Added dedicated 2-row `โหมด X1T Haze` card in `src/features/fps/FpsTab.tsx` (Row 1 `Direct` vs `Re-encode`, Row 2 `GPU (NVENC)` vs `CPU (x264 2-pass)` dimmed in `Direct`), synced preset subtitle + `Container mode` tile + H.264-only warning scoping, and updated `mp4-patcher.md`.
+- **Verification:** `cargo test -p x1t-fps` (`31` passed); `fps_tools` (`12` passed); `.\scripts\qc.ps1` passed 8/8 gates (`135` workspace + `1` ignored, `70` `src-tauri`, `0` failed; `-Build` skipped); live 5s `x1t-cli` smoke tests passed across all 3 modes (`direct` `0.558s` exact SHA-256 stream copy, `nvenc` `2.635s` real `h264_nvenc` `19.51 Mbps`, `cpu-2pass` `2.742s` `16.62 Mbps`, all `ebur128 exit=0`, `btrt=0`, `haze_tag=True`, `0` leftover temp logs).
+- **Modules:** [[x1t-core]], [[x1t-fps]], [[x1t-cli]], [[FpsTab]]
+
 ## 2026-12-23 — [[2026-12-23-v2-0-1-release]]
 
 - Prepared clean `release/v2.0.1` branch from `main` (Option A): isolated `x1t-haze` 2-pass `libx264` ABR `16617k` upgrade plus Bug #1 (`ใช้ต้นทาง` output dir) and Bug #2 (`x264 Pass 1/2` / `2/2` stage label preservation), keeping all Blood PoC work safely on `exp/blood-fps-poc`.

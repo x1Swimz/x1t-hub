@@ -8,6 +8,36 @@ pub const PATCH_EXTENSIONS: &[&str] = &["mp4", "mov", "m4v"];
 pub const VALID_PROFILES: &[&str] = &["generic", "tiktok", "instagram", "youtube"];
 pub const DEFAULT_PROFILE_ID: &str = "generic";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum HazeMode {
+    #[serde(rename = "direct")]
+    Direct,
+    #[serde(rename = "nvenc")]
+    Nvenc,
+    #[default]
+    #[serde(rename = "cpu-2pass")]
+    Cpu2Pass,
+}
+
+impl HazeMode {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "direct" => Some(Self::Direct),
+            "nvenc" | "gpu" => Some(Self::Nvenc),
+            "cpu-2pass" | "cpu" | "2pass" => Some(Self::Cpu2Pass),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Direct => "direct",
+            Self::Nvenc => "nvenc",
+            Self::Cpu2Pass => "cpu-2pass",
+        }
+    }
+}
+
 pub const VALID_STRATEGIES: &[&str] = &[
     "zilem-mobile",
     "x1t-haze",
@@ -172,6 +202,8 @@ pub struct PatchRequest {
     pub extra_ffmpeg_args: String,
     pub filename_template: String,
     pub platform_profile: String,
+    #[serde(default)]
+    pub haze_mode: HazeMode,
 }
 
 impl PatchRequest {
@@ -206,6 +238,7 @@ impl PatchRequest {
             extra_ffmpeg_args: String::new(),
             filename_template: String::new(),
             platform_profile: DEFAULT_PROFILE_ID.to_string(),
+            haze_mode: HazeMode::default(),
         }
     }
 }

@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager};
 use x1t_core::fps_types::{
-    FpsPatchResponse, PatchFileEntry, PatchRequest, VALID_PROFILES, VALID_STRATEGIES,
+    FpsPatchResponse, HazeMode, PatchFileEntry, PatchRequest, VALID_PROFILES, VALID_STRATEGIES,
 };
 use x1t_core::settings::FpsSettings;
 
@@ -18,6 +18,7 @@ const FPS_VERSION: &str = "2.5.2";
 pub struct PatchCliSpec<'a> {
     pub path: &'a str,
     pub strategy: &'a str,
+    pub haze_mode: Option<&'a str>,
     pub fps: Option<u32>,
     pub timescale: Option<u32>,
     pub profile: Option<&'a str>,
@@ -109,6 +110,10 @@ pub fn build_patch_request(
         });
 
     let mut req = PatchRequest::with_defaults(src, out_dir, timescale, spec.strategy.to_string());
+    req.haze_mode = match spec.haze_mode.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => HazeMode::parse(raw).ok_or_else(|| format!("unsupported haze_mode: {raw}"))?,
+        None => HazeMode::Cpu2Pass,
+    };
     req.overwrite = spec.overwrite;
     req.auto_rename = !spec.overwrite;
     req.platform_profile = profile;
@@ -175,6 +180,7 @@ pub fn build_patch_request_from_settings(
         &PatchCliSpec {
             path: &path_str,
             strategy,
+            haze_mode: None,
             fps,
             timescale,
             profile,
@@ -201,14 +207,22 @@ struct FpsProgressPayload {
 }
 
 fn update_stage_from_log(current_stage: &mut String, message: &str) {
-    if message.contains("h264_nvenc") && !message.contains("falling back") {
+    if message.contains("falling back to CPU x264 2-pass") {
+        *current_stage = "NVENC -> CPU Fallback".to_string();
+    } else if message.contains("Direct Patch:") {
+        *current_stage = "Direct Patch".to_string();
+    } else if message.contains("h264_nvenc") && !message.contains("falling back") {
+        if !current_stage.starts_with("NVENC -> CPU") && !current_stage.starts_with("x264 Pass") {
+            *current_stage = "GPU NVENC".to_string();
+        }
+    } else if message.contains("GPU NVENC") && !message.contains("falling back") {
         *current_stage = "GPU NVENC".to_string();
     } else if message.contains("Pass 1/2") {
         *current_stage = "x264 Pass 1/2".to_string();
     } else if message.contains("Pass 2/2") {
         *current_stage = "x264 Pass 2/2".to_string();
     } else if message.contains("libx264") {
-        if !current_stage.starts_with("x264 Pass") {
+        if !current_stage.starts_with("x264 Pass") && !current_stage.starts_with("NVENC -> CPU") {
             *current_stage = "CPU x264".to_string();
         }
     } else if message.contains("Executing ") {
@@ -1260,12 +1274,13 @@ mod tests {
     #[test]
     fn build_patch_request_distinguishes_explicit_source_dir_from_default() {
         let settings = FpsSettings {
-            output_dir: r"C:\Users\dataria\Videos\tiktok".into(),
+            output_dir: r"C:\Users\demo\Videos\tiktok".into(),
             ..FpsSettings::default()
         };
         let make_spec = |output_dir| PatchCliSpec {
             path: r"C:\Temp\clip.mp4",
             strategy: "x1t-haze",
+            haze_mode: None,
             fps: Some(60),
             timescale: None,
             profile: Some("tiktok"),
@@ -1290,7 +1305,7 @@ mod tests {
         let req_none = build_patch_request(&make_spec(None), &settings).expect("none dir");
         assert_eq!(
             req_none.out_dir,
-            PathBuf::from(r"C:\Users\dataria\Videos\tiktok")
+            PathBuf::from(r"C:\Users\demo\Videos\tiktok")
         );
 
         let req_custom =
@@ -1325,5 +1340,104 @@ mod tests {
         let mut single_pass = String::from("Preparing");
         update_stage_from_log(&mut single_pass, "Encoding with libx264 CRF 18...");
         assert_eq!(single_pass, "CPU x264");
+    }
+
+    #[test]
+    fn build_patch_request_maps_haze_mode_and_rejects_invalid() {
+        let settings = FpsSettings::default();
+        let make_spec = |haze_mode| PatchCliSpec {
+            path: r"C:\Temp\clip.mp4",
+            strategy: "x1t-haze",
+            haze_mode,
+            fps: Some(60),
+            timescale: None,
+            profile: Some("tiktok"),
+            output_dir: Some(""),
+            template: None,
+            overwrite: false,
+            normalize_audio: false,
+            fix_codec: false,
+            fix_vfr: false,
+            cap_bitrate: false,
+            cap_resolution: false,
+            tag_bt709: false,
+            scrub_metadata: false,
+        };
+
+        assert_eq!(
+            build_patch_request(&make_spec(None), &settings)
+                .expect("default haze mode")
+                .haze_mode,
+            HazeMode::Cpu2Pass
+        );
+        assert_eq!(
+            build_patch_request(&make_spec(Some("direct")), &settings)
+                .expect("direct haze mode")
+                .haze_mode,
+            HazeMode::Direct
+        );
+        assert_eq!(
+            build_patch_request(&make_spec(Some("nvenc")), &settings)
+                .expect("nvenc haze mode")
+                .haze_mode,
+            HazeMode::Nvenc
+        );
+        assert_eq!(
+            build_patch_request(&make_spec(Some("cpu-2pass")), &settings)
+                .expect("cpu-2pass haze mode")
+                .haze_mode,
+            HazeMode::Cpu2Pass
+        );
+        assert!(build_patch_request(&make_spec(Some("invalid")), &settings).is_err());
+    }
+
+    #[test]
+    fn update_stage_from_log_handles_3_haze_modes_and_nvenc_fallback() {
+        let mut direct_stage = String::from("Preparing");
+        update_stage_from_log(
+            &mut direct_stage,
+            "Direct Patch: executing X1T Haze without re-encoding...",
+        );
+        assert_eq!(direct_stage, "Direct Patch");
+
+        let mut nvenc_stage = String::from("Preparing");
+        update_stage_from_log(
+            &mut nvenc_stage,
+            "Encoding with X1T Haze (GPU NVENC 16617k)...",
+        );
+        assert_eq!(nvenc_stage, "GPU NVENC");
+
+        update_stage_from_log(
+            &mut nvenc_stage,
+            "Stream #0:0 -> #0:0 (h264 (native) -> h264 (h264_nvenc))",
+        );
+        assert_eq!(nvenc_stage, "GPU NVENC");
+
+        update_stage_from_log(
+            &mut nvenc_stage,
+            "NVENC failed/unavailable (h264_nvenc exited with code 1) — falling back to CPU x264 2-pass",
+        );
+        assert_eq!(nvenc_stage, "NVENC -> CPU Fallback");
+
+        // Late h264_nvenc / libx264 lines must not overwrite fallback label
+        update_stage_from_log(&mut nvenc_stage, "[h264_nvenc @ 0x01] closed");
+        assert_eq!(nvenc_stage, "NVENC -> CPU Fallback");
+        update_stage_from_log(&mut nvenc_stage, "[libx264 @ 0x02] info");
+        assert_eq!(nvenc_stage, "NVENC -> CPU Fallback");
+
+        update_stage_from_log(
+            &mut nvenc_stage,
+            "Encoding with X1T Haze Pass 1/2 (libx264 faster, 16617k ABR)...",
+        );
+        assert_eq!(nvenc_stage, "x264 Pass 1/2");
+        update_stage_from_log(&mut nvenc_stage, "[libx264 @ 0x03] using SAR=1/1");
+        assert_eq!(nvenc_stage, "x264 Pass 1/2");
+        update_stage_from_log(
+            &mut nvenc_stage,
+            "Encoding with X1T Haze Pass 2/2 (libx264 faster, 16617k ABR, AAC 164k)...",
+        );
+        assert_eq!(nvenc_stage, "x264 Pass 2/2");
+        update_stage_from_log(&mut nvenc_stage, "Executing X1T Haze...");
+        assert_eq!(nvenc_stage, "Patching MP4");
     }
 }
