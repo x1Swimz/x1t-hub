@@ -15,10 +15,11 @@ Production desktop shell (`src/components/shell/`) serving as the root workspace
 
 ## Dependencies & Connections
 
-- Embeds [[batch-queue]] via `BatchQueueDrawer` (`mode="dock" | "drawer"`), [[FpsTab]], [[SmoothFrameTab]], and [[x1t-ud]] (`BridgeGate` / `DownloaderApp`) alongside TikTok Checker, X1T-Blur, and X1T Overlay.
+- Embeds [[batch-queue]] via `BatchQueueDrawer` (`mode="dock" | "drawer"`), [[FpsTab]], [[SmoothFrameTab]], [[ClipFixWorkspace]], and [[x1t-ud]] (`BridgeGate` / `DownloaderApp`) alongside TikTok Checker, X1T-Blur, and X1T Overlay.
 
 ## Changelog
 
+- [[2026-12-25-v2-1-clip-fix]] — Registered [[ClipFixWorkspace]] (`Alt+9`) under the `Video` module group in `shellPrefs.ts`, `X1tShell.tsx`, and `ownDropTab`.
 - [[2026-12-23-proptest-pool-vram-cache-and-cq-fix]] — Added `.x1t-stage` CSS container queries (`@container x1t-stage`, `.x1t-cq-*` rules in `x1t-shell.css`), slimmed default sidebar/dock widths in `shellPrefs.ts` (`216` / `312` / `308`), and migrated `BlurTab`, `FpsTab`, `OverlayTab`, `OverlayProfilesBar`, `SmoothFrameTab`, `CheckerTab`, and `FpsComparisonCard` to fix crushed `1180x820` layouts.
 - [[2026-12-19-ui-v2-interior-crimson-overhaul]] — Overrode Prism Indigo tokens with Crimson Dark across `.x1t-shell`, harmonized embedded `.hub-dl` (`DownloaderApp`), and added `.x1t-checkerboard`.
 - [[2026-12-19-ui-v2-shell-migration-v2-0-0]] — Initial production migration from `/ui-lab` sandbox and `v2.0.0` release.

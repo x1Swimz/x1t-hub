@@ -54,3 +54,64 @@ export async function listen<T = unknown>(
   if (!t?.event?.listen) return () => {};
   return t.event.listen<T>(event, (ev) => handler(ev.payload));
 }
+
+export type CompressFormat = "mp4H264" | "mp4Av1" | "webmAv1" | "gif";
+export type QualityMode = "fastGpu" | "extraQuality2Pass";
+export type CompressPriority = "auto" | "smoothMotion" | "sharpPicture";
+
+export interface TargetCompressRequest {
+  inputPath: string;
+  outputPath: string | null;
+  targetSizeMb: number;
+  format: CompressFormat;
+  qualityMode: QualityMode;
+  priority: CompressPriority;
+  muteAudio: boolean;
+  skipStartSec: number | null;
+  skipEndSec: number | null;
+  autoDownscale: boolean;
+  copyToClipboard: boolean;
+  maxRetries: number | null;
+}
+
+export interface CompressPlan {
+  effectiveDurationSec: number;
+  videoBitrateKbps: number;
+  audioBitrateKbps: number;
+  targetHeight: number | null;
+  targetFps: number | null;
+  encoder: string;
+  estimatedSizeMb: number;
+  warning: string | null;
+}
+
+export interface CompressFileSummary {
+  path: string;
+  name: string;
+  sizeBytes: number;
+  durationSec: number;
+  width: number;
+  height: number;
+  fps: number;
+  hasAudio: boolean;
+}
+
+export async function previewCompressPlan(req: TargetCompressRequest): Promise<CompressPlan> {
+  return invoke<CompressPlan>("preview_compress_plan", { req });
+}
+
+export async function enqueueTargetCompress(req: TargetCompressRequest): Promise<string> {
+  return invoke<string>("enqueue_target_compress", { req });
+}
+
+export async function copyFileToClipboard(path: string): Promise<void> {
+  return invoke<void>("copy_file_to_clipboard", { path });
+}
+
+export async function probeCompressFiles(paths: string[]): Promise<CompressFileSummary[]> {
+  return invoke<CompressFileSummary[]>("probe_compress_files", { paths });
+}
+
+export async function revealFileInExplorer(path: string): Promise<void> {
+  return invoke<void>("reveal_file_in_explorer", { path });
+}

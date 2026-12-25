@@ -297,40 +297,13 @@ export function ShellSettingsDrawer({
             </div>
 
             <RangeRow
-              label="Left Rail width (Dock / Studio)"
+              label="Left Rail width"
               valueLabel={`${prefs.leftRailWidth}px`}
               value={prefs.leftRailWidth}
               min={PREF_BOUNDS.leftRailWidth.min}
               max={PREF_BOUNDS.leftRailWidth.max}
               step={PREF_BOUNDS.leftRailWidth.step}
               onChange={(next) => onUpdatePref("leftRailWidth", next)}
-            />
-            <RangeRow
-              label="Right Render Queue Dock width (Layout C)"
-              valueLabel={`${prefs.dockRightWidth}px`}
-              value={prefs.dockRightWidth}
-              min={PREF_BOUNDS.dockRightWidth.min}
-              max={PREF_BOUNDS.dockRightWidth.max}
-              step={PREF_BOUNDS.dockRightWidth.step}
-              onChange={(next) => onUpdatePref("dockRightWidth", next)}
-            />
-            <RangeRow
-              label="Right Inspector width (Layout A)"
-              valueLabel={`${prefs.studioRightWidth}px`}
-              value={prefs.studioRightWidth}
-              min={PREF_BOUNDS.studioRightWidth.min}
-              max={PREF_BOUNDS.studioRightWidth.max}
-              step={PREF_BOUNDS.studioRightWidth.step}
-              onChange={(next) => onUpdatePref("studioRightWidth", next)}
-            />
-            <RangeRow
-              label="Queue Drawer height (Layout A / B)"
-              valueLabel={`${prefs.drawerHeight}px`}
-              value={prefs.drawerHeight}
-              min={PREF_BOUNDS.drawerHeight.min}
-              max={PREF_BOUNDS.drawerHeight.max}
-              step={PREF_BOUNDS.drawerHeight.step}
-              onChange={(next) => onUpdatePref("drawerHeight", next)}
             />
 
             <div className="space-y-2 border-t border-[var(--border)] pt-2.5">

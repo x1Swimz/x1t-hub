@@ -16,7 +16,7 @@ export const Sidebar = React.memo(function Sidebar({
   onSelectView,
   activeQueueCount,
   onToggleTheme,
-  versionText = "v2.0.1",
+  versionText = "v2.1.0",
 }: SidebarProps) {
   return (
     <aside className="side">

@@ -17,7 +17,7 @@ pub struct FacecamCrop {
     pub h: u32,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum JobKind {
     #[default]
@@ -47,6 +47,18 @@ pub enum JobKind {
         srt_path: String,
         font_name: Option<String>,
         fonts_dir: Option<String>,
+    },
+    Compress {
+        req: crate::compress_tools::TargetCompressRequest,
+    },
+    HdrToSdr {
+        req: crate::clip_fix::HdrToSdrRequest,
+    },
+    VerticalLayout {
+        req: crate::clip_fix::VerticalLayoutRequest,
+    },
+    LoopExport {
+        req: crate::clip_fix::LoopExportRequest,
     },
 }
 
@@ -160,6 +172,10 @@ pub fn validate_job_kind(kind: &JobKind) -> Result<(), String> {
             }
             Ok(())
         }
+        JobKind::Compress { req } => crate::compress_tools::validate_request(req),
+        JobKind::HdrToSdr { req } => crate::clip_fix::validate_hdr_request(req),
+        JobKind::VerticalLayout { req } => crate::clip_fix::validate_vertical_request(req),
+        JobKind::LoopExport { req } => crate::clip_fix::validate_loop_request(req, None),
     }
 }
 
@@ -428,6 +444,18 @@ pub fn run_video_tool_job(
         }
         JobKind::BurnSubtitle { .. } => {
             Err("Use subtitles::burn_srt_into_video for burn_subtitle jobs".to_string())
+        }
+        JobKind::Compress { .. } => {
+            Err("Use compress_tools::run_compress_job for compress jobs".to_string())
+        }
+        JobKind::HdrToSdr { .. } => {
+            Err("Use clip_fix::run_hdr_to_sdr_job for hdr_to_sdr jobs".to_string())
+        }
+        JobKind::VerticalLayout { .. } => {
+            Err("Use clip_fix::run_vertical_layout_job for vertical_layout jobs".to_string())
+        }
+        JobKind::LoopExport { .. } => {
+            Err("Use clip_fix::run_loop_export_job for loop_export jobs".to_string())
         }
     }
 }

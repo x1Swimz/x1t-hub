@@ -28,6 +28,15 @@ import {
 } from "@/features/downloader/appearance";
 import { getYtDlpStatus, updateYtDlp, type YtDlpStatus } from "@/features/downloader/api";
 import {
+  getClipFixSettings,
+  getDiagnosticsMarkdown,
+  getHardwareDiagnostics,
+  pickGifskiBinary,
+  refreshHardwareDiagnostics,
+  setClipFixSettings,
+  type HardwareProfile,
+} from "@/features/clip-fix/types";
+import {
   AUTO_QUEUE_CHANGE_EVENT,
   AUTO_QUEUE_PLATFORMS,
   readAutoQueueConfig,
@@ -321,6 +330,12 @@ export function HubSettingsView({
   const diagTimerRef = useRef<number | null>(null);
   const [autoQueue, setAutoQueue] = useState<AutoQueueConfig>(readAutoQueueConfig);
 
+  const [hwProfile, setHwProfile] = useState<HardwareProfile | null>(null);
+  const [hwBusy, setHwBusy] = useState(false);
+  const [hwMdCopied, setHwMdCopied] = useState(false);
+  const [gifskiCustomPath, setGifskiCustomPath] = useState("");
+  const [gifskiNote, setGifskiNote] = useState<string | null>(null);
+
   useEffect(() => {
     return () => {
       if (diagTimerRef.current !== null) {
@@ -402,6 +417,74 @@ export function HubSettingsView({
       if (timer !== null) window.clearInterval(timer);
     };
   }, [open, section, ytDlpUpdating, ytDlpStatus?.updating]);
+
+  useEffect(() => {
+    if (!open || section !== "updates") return;
+    let active = true;
+    getHardwareDiagnostics()
+      .then((profile) => {
+        if (active) setHwProfile(profile);
+      })
+      .catch(() => {});
+    getClipFixSettings()
+      .then((cfg) => {
+        if (active) setGifskiCustomPath(cfg.customGifskiPath ?? "");
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [open, section]);
+
+  const handleRefreshHw = async () => {
+    setHwBusy(true);
+    setDiagError(null);
+    try {
+      const profile = await refreshHardwareDiagnostics();
+      setHwProfile(profile);
+    } catch (err) {
+      setDiagError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setHwBusy(false);
+    }
+  };
+
+  const handleCopyHwMarkdown = async () => {
+    setDiagError(null);
+    try {
+      const md = await getDiagnosticsMarkdown(false);
+      await navigator.clipboard.writeText(md);
+      setHwMdCopied(true);
+      window.setTimeout(() => setHwMdCopied(false), 2200);
+    } catch (err) {
+      setDiagError(err instanceof Error ? err.message : t.updates.copyFailed);
+    }
+  };
+
+  const handleSaveGifskiPath = async (nextPath: string | null) => {
+    setGifskiNote(null);
+    try {
+      const saved = await setClipFixSettings({ customGifskiPath: nextPath });
+      setGifskiCustomPath(saved.customGifskiPath ?? "");
+      const refreshed = await refreshHardwareDiagnostics();
+      setHwProfile(refreshed);
+      setGifskiNote(
+        refreshed.gifski_path
+          ? lang === "th"
+            ? "ตรวจพบ gifski พร้อมใช้งานแล้ว"
+            : "gifski detected and ready."
+          : nextPath
+            ? lang === "th"
+              ? "ไม่สามารถรัน gifski จาก path ที่ระบุได้"
+              : "Could not execute gifski at specified path."
+            : lang === "th"
+              ? "ล้างค่า path ของ gifski แล้ว"
+              : "Cleared custom gifski path."
+      );
+    } catch (err) {
+      setGifskiNote(err instanceof Error ? err.message : String(err));
+    }
+  };
 
   const updateAppearance = useCallback((patch: Partial<AppearanceSettings>) => {
     setAppearance((prev) => saveAppearance({ ...prev, ...patch }));
@@ -1011,6 +1094,151 @@ export function HubSettingsView({
                       {diagError}
                     </p>
                   )}
+                </section>
+
+                <section className="rounded-[12px] border border-[var(--border)] bg-[var(--bg)]/55 p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="text-sm font-medium text-[var(--text)]">
+                        {lang === "th"
+                          ? "Hardware & FFmpeg Diagnostics"
+                          : "Hardware & FFmpeg Diagnostics"}
+                      </div>
+                      <div className="text-xs text-[var(--muted)]">
+                        {lang === "th"
+                          ? "ข้อมูล GPU/FFmpeg แบบปลอดภัย (ไม่ใส่ชื่อผู้ใช้หรือ file path) สำหรับคัดลอกลง GitHub Issues"
+                          : "Privacy-safe Markdown report (no usernames or paths) for GitHub Issues."}
+                      </div>
+                    </div>
+                    <div className="flex shrink-0 flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={hwBusy}
+                        onClick={() => void handleRefreshHw()}
+                        className="inline-flex h-8 items-center gap-1.5 rounded-[8px] border border-[var(--border)] bg-[var(--raised)] px-2.5 text-xs font-medium text-[var(--text)] hover:border-[var(--muted)] disabled:opacity-55"
+                      >
+                        <RefreshCw className={`h-3.5 w-3.5 ${hwBusy ? "animate-spin" : ""}`} />
+                        <span>{lang === "th" ? "สแกนใหม่" : "Refresh Probe"}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyHwMarkdown()}
+                        className="inline-flex h-8 items-center gap-1.5 rounded-[8px] border border-[#ee455c]/45 bg-[#ee455c]/15 px-3 text-xs font-medium text-[#ff6b7e] hover:border-[#ee455c]"
+                      >
+                        {hwMdCopied ? (
+                          <Check className="h-3.5 w-3.5 text-emerald-300" />
+                        ) : (
+                          <Copy className="h-3.5 w-3.5" />
+                        )}
+                        <span>
+                          {hwMdCopied
+                            ? lang === "th"
+                              ? "คัดลอก Markdown แล้ว"
+                              : "Copied Markdown"
+                            : lang === "th"
+                              ? "Copy Markdown Report"
+                              : "Copy Markdown Report"}
+                        </span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {hwProfile && (
+                    <div className="x1t-num grid grid-cols-1 gap-2 rounded-[9px] border border-[var(--border)] bg-[var(--surface)]/70 p-3 text-[11.5px] sm:grid-cols-2">
+                      <div>
+                        <span className="text-[var(--muted)]">OS: </span>
+                        <span className="text-[var(--text)]">{hwProfile.os_version}</span>
+                      </div>
+                      <div>
+                        <span className="text-[var(--muted)]">RAM: </span>
+                        <span className="text-[var(--text)]">{hwProfile.total_ram_mb} MB</span>
+                      </div>
+                      <div className="sm:col-span-2">
+                        <span className="text-[var(--muted)]">CPU: </span>
+                        <span className="text-[var(--text)]">
+                          {hwProfile.cpu_model} ({hwProfile.logical_cores} threads)
+                        </span>
+                      </div>
+                      <div className="sm:col-span-2">
+                        <span className="text-[var(--muted)]">GPU: </span>
+                        <span className="text-[var(--text)]">
+                          {hwProfile.gpus.length > 0
+                            ? hwProfile.gpus
+                                .map(
+                                  (g) =>
+                                    `${g.name} (${g.vendor}${
+                                      g.vram_total_mb ? `, ${g.vram_total_mb} MB` : ""
+                                    })`
+                                )
+                                .join(" · ")
+                            : "None detected"}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[var(--muted)]">FFmpeg: </span>
+                        <span className="text-[var(--text)]">
+                          {hwProfile.ffmpeg.version ?? "Missing"}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[var(--muted)]">Caps: </span>
+                        <span className="text-[var(--text2)]">
+                          libplacebo:{hwProfile.ffmpeg.filters.libplacebo ? "Y" : "N"} · zscale:
+                          {hwProfile.ffmpeg.filters.zscale ? "Y" : "N"} · avif:
+                          {hwProfile.ffmpeg.muxers.avif ? "Y" : "N"} · webp:
+                          {hwProfile.ffmpeg.encoders.libwebp ? "Y" : "N"}
+                        </span>
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="space-y-1.5 border-t border-[var(--border)] pt-3">
+                    <label
+                      htmlFor="x1t-gifski-path"
+                      className="block text-xs font-medium text-[var(--text)]"
+                    >
+                      {lang === "th"
+                        ? "gifski.exe (ไม่บังคับ — ผู้ใช้เลือกไฟล์เอง)"
+                        : "Optional gifski.exe Path (external binary)"}
+                    </label>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        id="x1t-gifski-path"
+                        type="text"
+                        value={gifskiCustomPath}
+                        onChange={(e) => setGifskiCustomPath(e.target.value)}
+                        placeholder={
+                          lang === "th"
+                            ? "เว้นว่างเพื่อค้นหาจาก PATH"
+                            : "Leave blank to search PATH"
+                        }
+                        className="h-8 min-w-[200px] flex-1 rounded-[7px] border border-[var(--border)] bg-[var(--surface)] px-2.5 text-xs text-[var(--text)]"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void pickGifskiBinary().then((p) => {
+                            if (p) void handleSaveGifskiPath(p);
+                          });
+                        }}
+                        className="h-8 rounded-[7px] border border-[var(--border)] bg-[var(--raised)] px-2.5 text-xs font-medium text-[var(--text)] hover:border-[var(--muted)]"
+                      >
+                        {lang === "th" ? "เลือกไฟล์" : "Browse"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void handleSaveGifskiPath(gifskiCustomPath.trim() || null)
+                        }
+                        className="h-8 rounded-[7px] border border-[#ee455c]/45 bg-[#ee455c]/15 px-2.5 text-xs font-medium text-[#ff6b7e] hover:border-[#ee455c]"
+                      >
+                        {lang === "th" ? "บันทึก" : "Save"}
+                      </button>
+                    </div>
+                    {gifskiNote && (
+                      <p className="text-[11.5px] text-[var(--text2)]">{gifskiNote}</p>
+                    )}
+                  </div>
                 </section>
               </div>
             )}

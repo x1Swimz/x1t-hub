@@ -1,5 +1,9 @@
 use crate::batch_queue::{self, BatchJob, BatchQueueManager, GpuStats};
 use crate::blur_tools::{self, BlurJobManager, BlurSettings};
+use crate::clip_fix::{
+    self, ClipFixMediaProbe, ClipFixSettings, HdrPreviewPair, HdrPreviewRequest, HdrToSdrRequest,
+    LayoutPreviewRequest, LoopExportRequest, ProbeClipFixRequest, VerticalLayoutRequest,
+};
 use crate::fps_tools::{self, shell_path, PatchCliSpec, WatcherManager};
 use crate::smooth_tools;
 use crate::subtitles::{self, WhisperRuntimeStatus};
@@ -421,7 +425,7 @@ pub async fn pick_videos(app: AppHandle) -> Option<Vec<String>> {
         let picked = app
             .dialog()
             .file()
-            .add_filter("Video files", &["mp4", "mov", "m4v", "mkv"])
+            .add_filter("Video files", &["mp4", "mov", "m4v", "mkv", "webm"])
             .blocking_pick_files()?;
         Some(
             picked
@@ -489,6 +493,88 @@ pub async fn save_video_dialog(app: AppHandle, default_name: String) -> Option<S
     .await
     .ok()
     .flatten()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RevealTarget {
+    SelectFile(PathBuf),
+    OpenDir(PathBuf),
+}
+
+pub fn normalize_windows_path(path: &Path) -> String {
+    shell_path(path).to_string_lossy().replace('/', "\\")
+}
+
+pub fn build_explorer_arg(target: &RevealTarget) -> String {
+    match target {
+        RevealTarget::SelectFile(p) => {
+            let norm = normalize_windows_path(p).replace('"', "");
+            format!("/select,\"{norm}\"")
+        }
+        RevealTarget::OpenDir(p) => {
+            let norm = normalize_windows_path(p).replace('"', "");
+            format!("\"{norm}\"")
+        }
+    }
+}
+
+pub fn resolve_reveal_target(raw: &str) -> Result<RevealTarget, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Path is empty".to_string());
+    }
+    if trimmed.contains('\0') {
+        return Err("Path contains invalid null byte".to_string());
+    }
+    let path = Path::new(trimmed);
+    if path.is_file() {
+        let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        return Ok(RevealTarget::SelectFile(shell_path(&real)));
+    }
+    if path.is_dir() {
+        let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        return Ok(RevealTarget::OpenDir(shell_path(&real)));
+    }
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() && parent.is_dir() {
+            let real = std::fs::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf());
+            return Ok(RevealTarget::OpenDir(shell_path(&real)));
+        }
+    }
+    Err(format!("Path does not exist: {trimmed}"))
+}
+
+#[tauri::command]
+pub async fn reveal_file_in_explorer(app: AppHandle, path: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let target = resolve_reveal_target(&path)?;
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            let _ = app;
+            let raw = build_explorer_arg(&target);
+            std::process::Command::new("explorer.exe")
+                .raw_arg(raw)
+                .spawn()
+                .map_err(|e| format!("Failed to open Explorer: {e}"))?;
+            Ok(())
+        }
+        #[cfg(not(windows))]
+        {
+            match target {
+                RevealTarget::SelectFile(p) => app
+                    .opener()
+                    .reveal_item_in_dir(&p)
+                    .map_err(|e| e.to_string()),
+                RevealTarget::OpenDir(p) => app
+                    .opener()
+                    .open_path(p.to_string_lossy(), None::<&str>)
+                    .map_err(|e| e.to_string()),
+            }
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -839,6 +925,58 @@ pub async fn burn_srt_into_video(
 }
 
 #[tauri::command]
+pub async fn preview_compress_plan(
+    app: AppHandle,
+    req: crate::compress_tools::TargetCompressRequest,
+) -> Result<crate::compress_tools::CompressPlan, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::compress_tools::preview_compress_plan_path(Some(&app), &req)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn enqueue_target_compress(
+    app: AppHandle,
+    queue: State<'_, BatchQueueManager>,
+    req: crate::compress_tools::TargetCompressRequest,
+) -> Result<String, String> {
+    crate::compress_tools::validate_request(&req)?;
+    let input_path = req.input_path.clone();
+    if !Path::new(&input_path).is_file() {
+        return Err(format!("Input file does not exist: {input_path}"));
+    }
+    let added = queue.enqueue_tool_jobs(&app, vec![input_path], JobKind::Compress { req })?;
+    added
+        .into_iter()
+        .next()
+        .map(|j| j.id)
+        .ok_or_else(|| "Failed to enqueue target compress job".to_string())
+}
+
+#[tauri::command]
+pub async fn copy_file_to_clipboard(path: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::compress_tools::copy_file_to_clipboard(Path::new(&path))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn probe_compress_files(
+    app: AppHandle,
+    paths: Vec<String>,
+) -> Result<Vec<crate::compress_tools::CompressFileSummary>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::compress_tools::probe_file_summaries(Some(&app), &paths)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 pub async fn smooth_probe_video(app: AppHandle, path: String) -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let probe = smooth_tools::probe_video(Some(&app), Path::new(&path))?;
@@ -937,6 +1075,152 @@ pub async fn smooth_install_model(app: AppHandle, variant: String) -> Result<Val
     let manager = app.state::<BlurJobManager>();
     let status = smooth_tools::install_model(app.clone(), &manager, variant).await?;
     serde_json::to_value(&status).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn get_hardware_diagnostics(app: AppHandle) -> Result<x1t_hw::HardwareProfile, String> {
+    tauri::async_runtime::spawn_blocking(move || clip_fix::probe_hw_for_app(Some(&app), false))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn refresh_hardware_diagnostics(
+    app: AppHandle,
+) -> Result<x1t_hw::HardwareProfile, String> {
+    tauri::async_runtime::spawn_blocking(move || clip_fix::probe_hw_for_app(Some(&app), true))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn get_diagnostics_markdown(
+    app: AppHandle,
+    force_refresh: Option<bool>,
+) -> Result<String, String> {
+    let refresh = force_refresh.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || {
+        let profile = clip_fix::probe_hw_for_app(Some(&app), refresh);
+        x1t_hw::render_diagnostics_markdown(&profile)
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn get_clip_fix_settings() -> ClipFixSettings {
+    clip_fix::load_clip_fix_settings(None)
+}
+
+#[tauri::command]
+pub fn set_clip_fix_settings(settings: ClipFixSettings) -> Result<ClipFixSettings, String> {
+    clip_fix::save_clip_fix_settings(&settings, None)
+}
+
+#[tauri::command]
+pub async fn pick_gifski_binary(app: AppHandle) -> Option<String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let picked = app
+            .dialog()
+            .file()
+            .add_filter("gifski executable", &["exe"])
+            .blocking_pick_file()?;
+        picked
+            .into_path()
+            .ok()
+            .map(|p| shell_path(&p).to_string_lossy().into_owned())
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+#[tauri::command]
+pub async fn probe_clip_fix_media(
+    app: AppHandle,
+    req: ProbeClipFixRequest,
+) -> Result<ClipFixMediaProbe, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let queue = app.state::<BatchQueueManager>();
+        clip_fix::probe_clip_fix_media(&app, &queue, &req)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn generate_hdr_preview_pair(
+    app: AppHandle,
+    req: HdrPreviewRequest,
+) -> Result<HdrPreviewPair, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let queue = app.state::<BatchQueueManager>();
+        clip_fix::generate_hdr_preview_pair(&app, &queue, &req)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn generate_layout_preview_frame(
+    app: AppHandle,
+    req: LayoutPreviewRequest,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let queue = app.state::<BatchQueueManager>();
+        clip_fix::generate_layout_preview_frame(&app, &queue, &req)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub fn enqueue_hdr_to_sdr(
+    app: AppHandle,
+    queue: State<'_, BatchQueueManager>,
+    req: HdrToSdrRequest,
+) -> Result<BatchJob, String> {
+    clip_fix::validate_hdr_request(&req)?;
+    let input_path = req.input_path.clone();
+    let mut added = queue.enqueue_tool_jobs(&app, vec![input_path], JobKind::HdrToSdr { req })?;
+    added
+        .pop()
+        .ok_or_else(|| "Failed to enqueue HDR-to-SDR job".to_string())
+}
+
+#[tauri::command]
+pub fn enqueue_vertical_layout(
+    app: AppHandle,
+    queue: State<'_, BatchQueueManager>,
+    req: VerticalLayoutRequest,
+) -> Result<BatchJob, String> {
+    clip_fix::validate_vertical_request(&req)?;
+    let input_path = req.input_path.clone();
+    let mut added =
+        queue.enqueue_tool_jobs(&app, vec![input_path], JobKind::VerticalLayout { req })?;
+    added
+        .pop()
+        .ok_or_else(|| "Failed to enqueue 9:16 layout job".to_string())
+}
+
+#[tauri::command]
+pub async fn enqueue_loop_export(
+    app: AppHandle,
+    req: LoopExportRequest,
+) -> Result<BatchJob, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let hw = clip_fix::probe_hw_for_app(Some(&app), false);
+        clip_fix::validate_loop_request(&req, Some(&hw))?;
+        let queue = app.state::<BatchQueueManager>();
+        let input_path = req.input_path.clone();
+        let mut added =
+            queue.enqueue_tool_jobs(&app, vec![input_path], JobKind::LoopExport { req })?;
+        added
+            .pop()
+            .ok_or_else(|| "Failed to enqueue loop export job".to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[cfg(test)]
@@ -1043,5 +1327,54 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reveal_target_validation_and_explorer_arg_with_unicode_and_spaces() {
+        assert!(resolve_reveal_target("").is_err());
+        assert!(resolve_reveal_target("   ").is_err());
+        assert!(resolve_reveal_target("C:\\bad\0path.mp4").is_err());
+
+        let base = std::env::temp_dir().join(format!(
+            "x1t-reveal test ไทย-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&base).unwrap();
+        let file = base.join("คลิป ทดสอบ.mp4");
+        std::fs::write(&file, b"ok").unwrap();
+
+        let target_file = resolve_reveal_target(file.to_str().unwrap()).expect("file target");
+        match &target_file {
+            RevealTarget::SelectFile(p) => {
+                let arg = build_explorer_arg(&target_file);
+                assert!(arg.starts_with("/select,\""));
+                assert!(arg.ends_with('"'));
+                assert!(arg.contains("คลิป ทดสอบ.mp4"));
+                assert!(!arg.contains('/') || arg.starts_with("/select,"));
+                assert!(!p.to_string_lossy().starts_with(r"\\?\"));
+            }
+            RevealTarget::OpenDir(_) => panic!("expected SelectFile"),
+        }
+
+        let missing_in_existing_dir = base.join("deleted_video.mp4");
+        let fallback =
+            resolve_reveal_target(missing_in_existing_dir.to_str().unwrap()).expect("fallback dir");
+        assert!(matches!(fallback, RevealTarget::OpenDir(_)));
+        let dir_arg = build_explorer_arg(&fallback);
+        assert!(dir_arg.starts_with('"') && dir_arg.ends_with('"'));
+        assert!(dir_arg.contains("x1t-reveal test ไทย-"));
+
+        let missing_all = base.join("no_such_dir").join("no_file.mp4");
+        assert!(resolve_reveal_target(missing_all.to_str().unwrap()).is_err());
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn explorer_arg_normalizes_slashes_and_strips_extended_prefix() {
+        let arg = build_explorer_arg(&RevealTarget::SelectFile(PathBuf::from(
+            r"\\?\C:/Users/Test User/วิดีโอ ใหม่.mp4",
+        )));
+        assert_eq!(arg, r#"/select,"C:\Users\Test User\วิดีโอ ใหม่.mp4""#);
     }
 }

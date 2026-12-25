@@ -6,6 +6,7 @@ import {
   Activity,
   ArrowDown,
   ArrowLeft,
+  Clapperboard,
   Clock,
   Copy,
   Cpu,
@@ -14,6 +15,8 @@ import {
   Home,
   Layers,
   ListOrdered,
+  ListVideo,
+  Minimize2,
   Minus,
   Moon,
   PanelLeftClose,
@@ -27,6 +30,7 @@ import {
   Sun,
   Upload,
   Wind,
+  Wrench,
   X,
 } from "lucide-react";
 import "./x1t-shell.css";
@@ -43,10 +47,11 @@ import {
 import type { SidebarView } from "@/features/downloader/components/Sidebar";
 import { type HandoffTarget, subscribeHandoffNavigation } from "@/features/hub/handoff";
 import {
-  BatchQueueDrawer,
   formatGpuBadge,
+  queueBaseName,
   useBatchQueue,
-} from "@/features/hub/BatchQueueDrawer";
+} from "@/features/hub/batchQueue";
+import { FrameCompareModal } from "@/features/hub/FrameCompareModal";
 import { HubSettingsView } from "@/features/settings/SettingsView";
 import { readStoredLang, setLang as persistLang } from "@/features/system/lang";
 import { UpdateBanner } from "@/features/update/UpdateBanner";
@@ -105,6 +110,22 @@ const SmoothFrameTab = dynamic(
   () => import("@/features/smooth/SmoothFrameTab").then((m) => m.SmoothFrameTab),
   { ssr: false, loading: TabFallback }
 );
+const CompressWorkspace = dynamic(
+  () => import("@/features/compress/CompressWorkspace").then((m) => m.CompressWorkspace),
+  { ssr: false, loading: TabFallback }
+);
+const ClipFixWorkspace = dynamic(
+  () => import("@/features/clip-fix/ClipFixWorkspace").then((m) => m.ClipFixWorkspace),
+  { ssr: false, loading: TabFallback }
+);
+const VideoToolsWorkspace = dynamic(
+  () => import("@/features/hub/VideoToolsWorkspace").then((m) => m.VideoToolsWorkspace),
+  { ssr: false, loading: TabFallback }
+);
+const ActivityWorkspace = dynamic(
+  () => import("@/features/hub/ActivityWorkspace").then((m) => m.ActivityWorkspace),
+  { ssr: false, loading: TabFallback }
+);
 
 const DL_SUBVIEWS: Array<{ id: SidebarView; label: string; Icon: typeof Download }> = [
   { id: "dl", label: "Download", Icon: Download },
@@ -140,6 +161,14 @@ function ModuleIcon({
       return <Wind className={className} strokeWidth={1.75} />;
     case "smooth":
       return <Sparkles className={className} strokeWidth={1.75} />;
+    case "compress":
+      return <Minimize2 className={className} strokeWidth={1.75} />;
+    case "clipfix":
+      return <Clapperboard className={className} strokeWidth={1.75} />;
+    case "tools":
+      return <Wrench className={className} strokeWidth={1.75} />;
+    case "activity":
+      return <ListVideo className={className} strokeWidth={1.75} />;
   }
 }
 
@@ -155,6 +184,18 @@ function baseName(filePath: string): string {
   return parts[parts.length - 1] || filePath;
 }
 
+function moduleShortLabel(mod: (typeof SHELL_MODULES)[number], lang: Lang): string {
+  return lang === "th" && mod.shortLabelTh ? mod.shortLabelTh : mod.shortLabel;
+}
+
+function moduleLabel(mod: (typeof SHELL_MODULES)[number], lang: Lang): string {
+  return lang === "th" && mod.labelTh ? mod.labelTh : mod.label;
+}
+
+function moduleSubtitle(mod: (typeof SHELL_MODULES)[number], lang: Lang): string {
+  return lang === "th" && mod.subtitleTh ? mod.subtitleTh : mod.subtitle;
+}
+
 export function X1tShell() {
   const [tab, setTab] = useState<HandoffTarget>("downloader");
   const [dlView, setDlView] = useState<SidebarView>("dl");
@@ -167,15 +208,24 @@ export function X1tShell() {
     overlay: false,
     blur: false,
     smooth: false,
+    compress: false,
+    clipfix: false,
+    tools: false,
+    activity: false,
   });
   const [hubSettingsOpen, setHubSettingsOpen] = useState(false);
   const [uiSettingsOpen, setUiSettingsOpen] = useState(false);
   const [cmdOpen, setCmdOpen] = useState(false);
-  const [queueDrawerOpen, setQueueDrawerOpen] = useState(false);
+  const [compareTarget, setCompareTarget] = useState<{ before: string; after: string } | null>(
+    null
+  );
   const [draggingLeft, setDraggingLeft] = useState(false);
   const [dropActive, setDropActive] = useState(false);
   const [replayToggle, setReplayToggle] = useState<"0" | "1">("0");
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useState<{
+    message: string;
+    action?: { label: string; onClick: () => void };
+  } | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
   const [prefs, setPrefs] = useState<X1tUiPrefs>(DEFAULT_UI_PREFS);
@@ -201,15 +251,21 @@ export function X1tShell() {
   const updater = useAppUpdate();
   const { update, dismissed, dismiss, installing, progress, installError, installUpdate } = updater;
 
-  const showToast = useCallback((message: string) => {
-    setToast(message);
-    if (toastTimerRef.current !== null) {
-      window.clearTimeout(toastTimerRef.current);
-    }
-    toastTimerRef.current = window.setTimeout(() => {
-      setToast(null);
-    }, 2400);
-  }, []);
+  const showToast = useCallback(
+    (message: string, action?: { label: string; onClick: () => void }) => {
+      setToast({ message, action });
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+      toastTimerRef.current = window.setTimeout(
+        () => {
+          setToast(null);
+        },
+        action ? 3600 : 2400
+      );
+    },
+    []
+  );
 
   useEffect(() => {
     return () => {
@@ -376,7 +432,7 @@ export function X1tShell() {
     return () => window.removeEventListener("x1t:lang-change", onLangChange);
   }, []);
 
-  // Global keyboard shortcuts: Alt+1..6, Ctrl+K, Ctrl+,, Ctrl+J
+  // Global keyboard shortcuts: Alt+1..8, Ctrl+K, Ctrl+,, Ctrl+J (Activity)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const mod = e.ctrlKey || e.metaKey;
@@ -392,11 +448,7 @@ export function X1tShell() {
       }
       if (mod && !e.altKey && e.key.toLowerCase() === "j") {
         e.preventDefault();
-        if (prefs.layout === "dock") {
-          showToast("Batch Queue dock is always open in Layout C");
-        } else {
-          setQueueDrawerOpen((prev) => !prev);
-        }
+        selectTab("activity");
         return;
       }
       if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
@@ -407,6 +459,9 @@ export function X1tShell() {
         "4": "overlay",
         "5": "blur",
         "6": "smooth",
+        "7": "compress",
+        "8": "tools",
+        "9": "clipfix",
       };
       const target = map[e.key];
       if (target) {
@@ -416,10 +471,16 @@ export function X1tShell() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [prefs.layout, selectTab, showToast]);
+  }, [selectTab]);
 
   // Shell-level Tauri file drag-drop -> enqueue videos when active tab has no own drop listener
-  const ownDropTab = tab === "fps" || tab === "blur" || tab === "smooth";
+  const ownDropTab =
+    tab === "fps" ||
+    tab === "blur" ||
+    tab === "smooth" ||
+    tab === "compress" ||
+    tab === "clipfix" ||
+    tab === "tools";
   useEffect(() => {
     if (ownDropTab || !getTauri()) return;
     let alive = true;
@@ -437,7 +498,19 @@ export function X1tShell() {
         if (videos.length > 0) {
           batchQueue
             .enqueue(videos)
-            .then(() => showToast(`Queued ${videos.length} video(s) into Render Queue`))
+            .then(() =>
+              showToast(
+                lang === "th"
+                  ? `เพิ่ม ${videos.length} วิดีโอเข้าคิว Activity แล้ว`
+                  : `Queued ${videos.length} video(s) into Activity`,
+                tab === "activity"
+                  ? undefined
+                  : {
+                      label: lang === "th" ? "เปิดคิว" : "Activity",
+                      onClick: () => selectTab("activity"),
+                    }
+              )
+            )
             .catch((err) => showToast(err instanceof Error ? err.message : String(err)));
         }
       }
@@ -469,14 +542,29 @@ export function X1tShell() {
       alive = false;
       unlisten?.();
     };
-  }, [batchQueue, ownDropTab, showToast]);
+  }, [batchQueue, lang, ownDropTab, selectTab, showToast, tab]);
 
   const speedText = formatSpeed(telemetry.totalSpeedBps);
   const queueBadgeCount = telemetry.activeCount + telemetry.queuedCount;
   const activeRenderCount = batchQueue.jobs.filter(
-    (j) => j.status === "running" || j.status === "pending"
+    (j) => j.status === "running" || j.status === "pending" || j.status === "paused"
   ).length;
   const runningRenderJobs = batchQueue.jobs.filter((j) => j.status === "running");
+  const activeRenderJob = runningRenderJobs[0] ?? null;
+  const queuedRenderCount = batchQueue.jobs.filter(
+    (j) => j.status === "pending" || j.status === "paused"
+  ).length;
+  const firstPendingJob =
+    batchQueue.jobs.find((j) => j.status === "pending" || j.status === "paused") ?? null;
+  const miniProgressPct = activeRenderJob
+    ? Math.max(
+        0,
+        Math.min(
+          100,
+          batchQueue.activeProgress !== null ? batchQueue.activeProgress : activeRenderJob.progress
+        )
+      )
+    : 0;
 
   const smoothFreeVramGb =
     batchQueue.gpu?.available &&
@@ -500,7 +588,7 @@ export function X1tShell() {
         ? dlView === "s"
           ? "Engine Settings"
           : DL_SUBVIEWS.find((v) => v.id === dlView)?.label ?? "Downloader"
-        : currentMeta.label;
+        : moduleLabel(currentMeta, lang);
 
   const rootStyle = {
     "--x1t-font-scale": String(prefs.fontScale / 100),
@@ -508,8 +596,6 @@ export function X1tShell() {
   } as CSSProperties;
 
   const showLeftRail = prefs.layout === "dock" || prefs.layout === "studio";
-  const showDockRight = prefs.layout === "dock";
-  const showStudioInspector = prefs.layout === "studio";
   const showBentoHubOverlay = prefs.layout === "bento" && bentoHubOpen && !hubSettingsOpen;
 
   const gpuAvailable = Boolean(batchQueue.gpu?.available);
@@ -752,7 +838,12 @@ export function X1tShell() {
                 }`}
               >
                 <ModuleIcon id={mod.id} className="h-3.5 w-3.5" />
-                <span>{mod.shortLabel}</span>
+                <span>{moduleShortLabel(mod, lang)}</span>
+                {mod.id === "activity" && activeRenderCount > 0 && (
+                  <span className="x1t-num rounded-full bg-[#c8283f] px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                    {activeRenderCount}
+                  </span>
+                )}
               </button>
             );
           })}
@@ -822,7 +913,7 @@ export function X1tShell() {
                               <button
                                 type="button"
                                 onClick={() => selectTab(mod.id)}
-                                title={`${mod.label} (${mod.keyHint})`}
+                                title={`${moduleLabel(mod, lang)} (${mod.keyHint})`}
                                 aria-current={active ? "page" : undefined}
                                 className={[
                                   "x1t-t-surface x1t-press x1t-t-sm relative flex min-h-[var(--x1t-ctrl-h)] w-full items-center gap-2.5 rounded-[9px] px-2.5 text-left",
@@ -844,9 +935,19 @@ export function X1tShell() {
                                     active ? "text-[#E5384F]" : "text-[var(--text2)]"
                                   }`}
                                 />
+                                {prefs.leftRailCollapsed &&
+                                  mod.id === "activity" &&
+                                  activeRenderCount > 0 && (
+                                    <span
+                                      aria-label={`${activeRenderCount} active jobs`}
+                                      className="x1t-num absolute top-1 right-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#c8283f] px-1 text-[9.5px] font-semibold text-white"
+                                    >
+                                      {activeRenderCount}
+                                    </span>
+                                  )}
                                 {!prefs.leftRailCollapsed && (
                                   <>
-                                    <span className="truncate">{mod.shortLabel}</span>
+                                    <span className="truncate">{moduleShortLabel(mod, lang)}</span>
                                     {mod.id === "overlay" && overlayActive && (
                                       <span
                                         className="ml-auto h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--success)]"
@@ -856,6 +957,11 @@ export function X1tShell() {
                                     {mod.id === "downloader" && queueBadgeCount > 0 && (
                                       <span className="x1t-num ml-auto rounded-full bg-[rgba(229,56,79,0.18)] px-1.5 py-0.5 text-[10.5px] font-semibold text-[#E5384F]">
                                         {queueBadgeCount}
+                                      </span>
+                                    )}
+                                    {mod.id === "activity" && activeRenderCount > 0 && (
+                                      <span className="x1t-num ml-auto rounded-full bg-[#c8283f] px-1.5 py-0.5 text-[10.5px] font-semibold text-white">
+                                        {activeRenderCount}
                                       </span>
                                     )}
                                   </>
@@ -907,7 +1013,7 @@ export function X1tShell() {
                 })}
               </nav>
 
-              {/* Left Rail footer: real download speed summary */}
+              {/* Left Rail footer: DL Speed + clickable Mini Render Progress */}
               {!prefs.leftRailCollapsed && (
                 <div className="shrink-0 border-t border-[var(--border)] p-2.5">
                   <div className="rounded-[10px] border border-[var(--border)] bg-[var(--raised)] p-2.5">
@@ -925,8 +1031,52 @@ export function X1tShell() {
                     </div>
                     <div className="x1t-num mt-1 flex items-center justify-between text-[11px] text-[var(--muted)]">
                       <span>Active {telemetry.activeCount}</span>
-                      <span>Render {activeRenderCount}</span>
+                      <button
+                        type="button"
+                        onClick={() => selectTab("activity")}
+                        className="x1t-t-surface rounded-[4px] px-1 text-[var(--text2)] hover:text-[#e5384f]"
+                      >
+                        Render {activeRenderCount}
+                      </button>
                     </div>
+
+                    {(activeRenderJob || firstPendingJob) && (
+                      <button
+                        type="button"
+                        onClick={() => selectTab("activity")}
+                        className="x1t-t-surface mt-2 block w-full border-t border-[var(--border)] pt-2 text-left hover:opacity-90"
+                        title={
+                          lang === "th"
+                            ? "เปิดหน้ากิจกรรม / คิวงาน"
+                            : "Open Activity queue"
+                        }
+                      >
+                        <div className="x1t-num flex items-center justify-between gap-1.5 text-[10.5px]">
+                          <span className="min-w-0 truncate font-medium text-[var(--text)]">
+                            {queueBaseName((activeRenderJob ?? firstPendingJob)!.input)}
+                          </span>
+                          <span className="shrink-0 font-semibold text-[#e5384f]">
+                            {activeRenderJob
+                              ? `${Math.round(miniProgressPct)}%`
+                              : lang === "th"
+                                ? "รอคิว"
+                                : "Queued"}
+                          </span>
+                        </div>
+                        <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-white/[0.08]">
+                          <div
+                            className="x1t-t-width h-full rounded-full bg-[#e5384f]"
+                            style={{ width: `${activeRenderJob ? Math.round(miniProgressPct) : 0}%` }}
+                          />
+                        </div>
+                        {(activeRenderJob ? queuedRenderCount > 0 : queuedRenderCount > 1) && (
+                          <div className="x1t-num mt-1 text-[10px] text-[var(--muted)]">
+                            +{activeRenderJob ? queuedRenderCount : queuedRenderCount - 1}{" "}
+                            {lang === "th" ? "รอคิว" : "queued"}
+                          </div>
+                        )}
+                      </button>
+                    )}
                   </div>
                 </div>
               )}
@@ -1095,7 +1245,7 @@ export function X1tShell() {
                     <div className="mb-3 flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2">
                         <h2 className="x1t-t-sm font-semibold text-[var(--text)]">
-                          Render Queue
+                          Activity Queue
                         </h2>
                         <span className="x1t-num rounded-[6px] border border-[var(--border)] bg-[var(--raised)] px-2 py-0.5 text-[11px] text-[var(--text2)]">
                           {batchQueue.jobs.length} total
@@ -1103,18 +1253,18 @@ export function X1tShell() {
                       </div>
                       <button
                         type="button"
-                        onClick={() => setQueueDrawerOpen(true)}
+                        onClick={() => selectTab("activity")}
                         className="x1t-t-surface x1t-press x1t-t-xs rounded-[7px] border border-[var(--border)] bg-[var(--raised)] px-2.5 py-1 font-medium text-[var(--text2)] hover:text-[var(--text)]"
                       >
-                        Open Drawer
+                        Open Activity
                       </button>
                     </div>
 
                     {runningRenderJobs.length === 0 ? (
                       <div className="x1t-t-xs rounded-[10px] border border-dashed border-[var(--border)] bg-[var(--raised)]/40 px-4 py-6 text-center text-[var(--muted)]">
                         {batchQueue.jobs.length > 0
-                          ? `${batchQueue.jobs.length} job(s) in queue — open drawer to inspect.`
-                          : "No active render jobs. Pick videos or drag into FPS/Blur/Smooth tabs."}
+                          ? `${batchQueue.jobs.length} job(s) in queue — open Activity to inspect.`
+                          : "No active render jobs. Pick videos or drag into Activity/FPS/Blur/Smooth/Compress."}
                       </div>
                     ) : (
                       <div className="space-y-2">
@@ -1232,6 +1382,80 @@ export function X1tShell() {
                 />
               </div>
             )}
+            {visited.compress && (
+              <div className={tab === "compress" ? "x1t-stage h-full overflow-y-auto" : "hidden"}>
+                <CompressWorkspace
+                  lang={lang}
+                  active={tab === "compress"}
+                  onEnqueued={(count) =>
+                    showToast(
+                      lang === "th"
+                        ? `เพิ่ม ${count} วิดีโอเข้าคิวแล้ว`
+                        : `Queued ${count} video(s) for compression`,
+                      {
+                        label: lang === "th" ? "เปิด Activity" : "Activity",
+                        onClick: () => selectTab("activity"),
+                      }
+                    )
+                  }
+                />
+              </div>
+            )}
+            {visited.clipfix && (
+              <div className={tab === "clipfix" ? "x1t-stage h-full overflow-y-auto" : "hidden"}>
+                <ClipFixWorkspace
+                  lang={lang}
+                  active={tab === "clipfix"}
+                  jobs={batchQueue.jobs}
+                  onEnqueued={(count) =>
+                    showToast(
+                      lang === "th"
+                        ? `เพิ่ม ${count} งาน Clip Fix เข้าคิวแล้ว`
+                        : `Queued ${count} Clip Fix job(s)`,
+                      {
+                        label: lang === "th" ? "เปิด Activity" : "Activity",
+                        onClick: () => selectTab("activity"),
+                      }
+                    )
+                  }
+                />
+              </div>
+            )}
+            {visited.tools && (
+              <div className={tab === "tools" ? "x1t-stage h-full overflow-y-auto" : "hidden"}>
+                <VideoToolsWorkspace
+                  lang={lang}
+                  active={tab === "tools"}
+                  onEnqueueTool={(paths, kind) => batchQueue.enqueueTool(paths, kind)}
+                  onPickAndEnqueueTool={(kind) => batchQueue.pickAndEnqueueTool(kind)}
+                  onEnqueued={(count) =>
+                    showToast(
+                      lang === "th"
+                        ? `เพิ่ม ${count} งานเข้าคิวแล้ว`
+                        : `Queued ${count} job(s)`,
+                      {
+                        label: lang === "th" ? "เปิด Activity" : "Activity",
+                        onClick: () => selectTab("activity"),
+                      }
+                    )
+                  }
+                />
+              </div>
+            )}
+            {visited.activity && (
+              <div className={tab === "activity" ? "x1t-stage h-full overflow-y-auto" : "hidden"}>
+                <ActivityWorkspace
+                  lang={lang}
+                  jobs={batchQueue.jobs}
+                  gpu={batchQueue.gpu}
+                  activeProgress={batchQueue.activeProgress}
+                  onCancel={(id) => void batchQueue.cancel(id)}
+                  onRetry={(id) => void batchQueue.retry(id)}
+                  onClearDone={() => void batchQueue.clearDone()}
+                  onCompare={(before, after) => setCompareTarget({ before, after })}
+                />
+              </div>
+            )}
             <HubSettingsView
               open={hubSettingsOpen}
               lang={lang}
@@ -1241,173 +1465,7 @@ export function X1tShell() {
             />
           </div>
         </main>
-
-        {/* Layout C: Permanent Resizable Right Render Queue & Watch Folder Dock */}
-        {showDockRight && (
-          <>
-            <DragSplitter
-              orientation="vertical"
-              direction={-1}
-              value={prefs.dockRightWidth}
-              min={PREF_BOUNDS.dockRightWidth.min}
-              max={PREF_BOUNDS.dockRightWidth.max}
-              step={PREF_BOUNDS.dockRightWidth.step}
-              label="Resize Render Queue Dock"
-              onChange={(next) => updatePref("dockRightWidth", next)}
-              className="hidden lg:flex"
-            />
-            <aside
-              style={{ width: prefs.dockRightWidth }}
-              className="x1t-intro-4 hidden shrink-0 flex-col bg-[var(--panel)] lg:flex"
-            >
-              <BatchQueueDrawer
-                mode="dock"
-                open={true}
-                onClose={() => {}}
-                jobs={batchQueue.jobs}
-                gpu={batchQueue.gpu}
-                activeProgress={batchQueue.activeProgress}
-                onPickAndEnqueue={() => void batchQueue.pickAndEnqueue()}
-                onPickAndEnqueueTool={(kind) => batchQueue.pickAndEnqueueTool(kind)}
-                onCancel={(id) => void batchQueue.cancel(id)}
-                onRetry={(id) => void batchQueue.retry(id)}
-                onClearDone={() => void batchQueue.clearDone()}
-              />
-            </aside>
-          </>
-        )}
-
-        {/* Layout A: Resizable Context Inspector */}
-        {showStudioInspector && (
-          <>
-            <DragSplitter
-              orientation="vertical"
-              direction={-1}
-              value={prefs.studioRightWidth}
-              min={PREF_BOUNDS.studioRightWidth.min}
-              max={PREF_BOUNDS.studioRightWidth.max}
-              step={PREF_BOUNDS.studioRightWidth.step}
-              label="Resize Studio Inspector"
-              onChange={(next) => updatePref("studioRightWidth", next)}
-              className="hidden lg:flex"
-            />
-            <aside
-              style={{ width: prefs.studioRightWidth }}
-              className="x1t-intro-4 hidden shrink-0 flex-col bg-[var(--panel)] lg:flex"
-            >
-              <div className="flex shrink-0 items-center justify-between border-b border-[var(--border)] px-3.5 py-2.5">
-                <span className="x1t-t-sm font-semibold text-[var(--text)]">Inspector</span>
-                <span className="x1t-t-xs text-[var(--muted)]">{currentMeta.keyHint}</span>
-              </div>
-              <div className="x1t-scroll flex-1 space-y-4 overflow-y-auto p-3.5">
-                <div className="rounded-[10px] border border-[var(--border)] bg-[var(--raised)] p-3">
-                  <div className="x1t-t-xs font-semibold text-[var(--text)]">
-                    {currentMeta.label}
-                  </div>
-                  <p className="x1t-t-xs mt-1 text-[var(--text2)]">{currentMeta.subtitle}</p>
-                </div>
-
-                <div className="space-y-2">
-                  <div className="x1t-t-xs font-medium text-[var(--muted)]">Quick Actions</div>
-                  <button
-                    type="button"
-                    onClick={() => void batchQueue.pickAndEnqueue()}
-                    className="x1t-t-surface x1t-press x1t-cta x1t-t-xs flex min-h-[var(--x1t-ctrl-h)] w-full items-center justify-center gap-1.5 rounded-[9px] bg-[#C8283F] font-semibold text-white hover:bg-[#E5384F]"
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                    <span>Add Blur Job</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void batchQueue.pickAndEnqueueTool({ kind: "smooth_frame" })}
-                    className="x1t-t-surface x1t-press x1t-t-xs flex min-h-[var(--x1t-ctrl-h)] w-full items-center justify-center gap-1.5 rounded-[9px] border border-[var(--border)] bg-[var(--raised)] font-medium text-[var(--text)] hover:border-[var(--border-strong)]"
-                  >
-                    <Sparkles className="h-3.5 w-3.5 text-[#E5384F]" />
-                    <span>Add Smooth Frame Job</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setQueueDrawerOpen((prev) => !prev)}
-                    className="x1t-t-surface x1t-press x1t-t-xs flex min-h-[var(--x1t-ctrl-h)] w-full items-center justify-between rounded-[9px] border border-[var(--border)] bg-[var(--raised)] px-3 font-medium text-[var(--text2)] hover:text-[var(--text)]"
-                  >
-                    <span>Toggle Queue Drawer</span>
-                    <kbd className="rounded-[4px] border border-[var(--border)] bg-[var(--panel)] px-1.5 py-0.5 text-[10px]">
-                      Ctrl+J
-                    </kbd>
-                  </button>
-                </div>
-
-                <div className="space-y-2 border-t border-[var(--border)] pt-3">
-                  <div className="x1t-t-xs font-medium text-[var(--muted)]">Hardware</div>
-                  <div className="x1t-num rounded-[10px] border border-[var(--border)] bg-[var(--raised)] p-3 text-[12px] text-[var(--text2)]">
-                    <div className="flex justify-between">
-                      <span>Status</span>
-                      <span className="text-[var(--text)]">{formatGpuBadge(batchQueue.gpu)}</span>
-                    </div>
-                    <div className="mt-1.5 flex justify-between">
-                      <span>Download</span>
-                      <span className="text-[var(--text)]">{speedText}</span>
-                    </div>
-                    <div className="mt-1.5 flex justify-between">
-                      <span>Overlay</span>
-                      <span className="text-[var(--text)]">{overlayActive ? "Running" : "Stopped"}</span>
-                    </div>
-                  </div>
-                </div>
-              </div>
-              <div className="shrink-0 space-y-1.5 border-t border-[var(--border)] p-3">
-                <button
-                  type="button"
-                  onClick={() => setUiSettingsOpen(true)}
-                  className="x1t-t-surface x1t-press x1t-t-xs flex h-8 w-full items-center justify-center gap-1.5 rounded-[8px] border border-[var(--border)] bg-[var(--raised)] font-medium text-[var(--text2)] hover:text-[var(--text)]"
-                >
-                  <SlidersHorizontal className="h-3.5 w-3.5" />
-                  <span>UI Settings (Ctrl+,)</span>
-                </button>
-              </div>
-            </aside>
-          </>
-        )}
       </div>
-
-      {/* Resizable Slide-up Batch Queue Drawer (Layout A / B) */}
-      {prefs.layout !== "dock" && queueDrawerOpen && (
-        <div
-          className="x1t-drawer-up fixed inset-x-0 z-40 flex flex-col px-3"
-          style={{
-            bottom: "var(--x1t-status-h)",
-            height: prefs.drawerHeight,
-          }}
-          role="region"
-          aria-label="Slide-up render queue drawer"
-        >
-          <DragSplitter
-            orientation="horizontal"
-            direction={-1}
-            value={prefs.drawerHeight}
-            min={PREF_BOUNDS.drawerHeight.min}
-            max={PREF_BOUNDS.drawerHeight.max}
-            step={PREF_BOUNDS.drawerHeight.step}
-            label="Resize Render Queue Drawer"
-            onChange={(next) => updatePref("drawerHeight", next)}
-          />
-          <div className="min-h-0 flex-1 overflow-hidden">
-            <BatchQueueDrawer
-              mode="drawer"
-              open={queueDrawerOpen}
-              onClose={() => setQueueDrawerOpen(false)}
-              jobs={batchQueue.jobs}
-              gpu={batchQueue.gpu}
-              activeProgress={batchQueue.activeProgress}
-              onPickAndEnqueue={() => void batchQueue.pickAndEnqueue()}
-              onPickAndEnqueueTool={(kind) => batchQueue.pickAndEnqueueTool(kind)}
-              onCancel={(id) => void batchQueue.cancel(id)}
-              onRetry={(id) => void batchQueue.retry(id)}
-              onClearDone={() => void batchQueue.clearDone()}
-            />
-          </div>
-        </div>
-      )}
 
       {/* Bottom Real Telemetry Status Bar */}
       <footer
@@ -1426,21 +1484,19 @@ export function X1tShell() {
         </div>
 
         <div className="x1t-num flex shrink-0 items-center gap-2">
-          {prefs.layout !== "dock" && (
-            <button
-              type="button"
-              onClick={() => setQueueDrawerOpen((prev) => !prev)}
-              className={`inline-flex h-6 items-center gap-1.5 rounded-[6px] border px-2 text-[11px] font-medium ${
-                queueDrawerOpen
-                  ? "border-[#E5384F]/40 bg-[rgba(229,56,79,0.14)] text-[var(--text)]"
-                  : "border-[var(--border)] bg-[var(--raised)] text-[var(--text2)] hover:text-[var(--text)]"
-              }`}
-            >
-              <Layers className="h-3 w-3 text-[#E5384F]" />
-              <span>Render {activeRenderCount}</span>
-              <span className="hidden text-[var(--muted)] sm:inline">Ctrl+J</span>
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() => selectTab("activity")}
+            className={`inline-flex h-6 items-center gap-1.5 rounded-[6px] border px-2 text-[11px] font-medium ${
+              tab === "activity"
+                ? "border-[#E5384F]/40 bg-[rgba(229,56,79,0.14)] text-[var(--text)]"
+                : "border-[var(--border)] bg-[var(--raised)] text-[var(--text2)] hover:text-[var(--text)]"
+            }`}
+          >
+            <Layers className="h-3 w-3 text-[#E5384F]" />
+            <span>Render {activeRenderCount}</span>
+            <span className="hidden text-[var(--muted)] sm:inline">Ctrl+J</span>
+          </button>
 
           <span className="inline-flex items-center gap-1 rounded-[6px] border border-[var(--border)] bg-[var(--raised)] px-2 py-0.5 text-[11px] text-[var(--text2)]">
             <Cpu className="h-3 w-3 text-[#E5384F]" />
@@ -1477,13 +1533,6 @@ export function X1tShell() {
         onOpenUiSettings={() => setUiSettingsOpen(true)}
         onOpenHubSettings={() => setHubSettingsOpen(true)}
         onReplayStartup={replayStartup}
-        onToggleQueueDrawer={() => {
-          if (prefs.layout === "dock") {
-            showToast("Batch Queue dock is always open in Layout C");
-          } else {
-            setQueueDrawerOpen((prev) => !prev);
-          }
-        }}
         onToggleLang={toggleLang}
         lang={lang}
       />
@@ -1499,13 +1548,33 @@ export function X1tShell() {
         onClose={() => setUiSettingsOpen(false)}
       />
 
+      {compareTarget && (
+        <FrameCompareModal
+          beforePath={compareTarget.before}
+          afterPath={compareTarget.after}
+          onClose={() => setCompareTarget(null)}
+        />
+      )}
+
       {toast && (
         <div
           role="status"
           aria-live="polite"
-          className="x1t-modal-in x1t-t-xs fixed bottom-12 left-1/2 z-[80] -translate-x-1/2 rounded-[10px] border border-[var(--border-strong)] bg-[var(--raised)] px-3.5 py-2 font-medium text-[var(--text)]"
+          className="x1t-modal-in x1t-t-xs fixed bottom-12 left-1/2 z-[80] flex -translate-x-1/2 items-center gap-2.5 rounded-[10px] border border-[var(--border-strong)] bg-[var(--raised)] px-3.5 py-2 font-medium text-[var(--text)]"
         >
-          {toast}
+          <span>{toast.message}</span>
+          {toast.action && (
+            <button
+              type="button"
+              onClick={() => {
+                toast.action?.onClick();
+                setToast(null);
+              }}
+              className="rounded-[6px] bg-[#c8283f] px-2 py-0.5 text-[11px] font-semibold text-white hover:bg-[#e5384f]"
+            >
+              {toast.action.label}
+            </button>
+          )}
         </div>
       )}
     </div>

@@ -1,0 +1,47 @@
+{
+  "none": {
+    "id": "none",
+    "label": "None",
+    "top": 0,
+    "bottom": 0,
+    "left": 0,
+    "right": 0,
+    "actionRail": null
+  },
+  "tiktok": {
+    "id": "tiktok",
+    "label": "TikTok",
+    "top": 0.11,
+    "bottom": 0.22,
+    "left": 0.04,
+    "right": 0.18,
+    "actionRail": { "x": 0.84, "y": 0.43, "w": 0.13, "h": 0.36 }
+  },
+  "youtube_shorts": {
+    "id": "youtube_shorts",
+    "label": "YouTube Shorts",
+    "top": 0.10,
+    "bottom": 0.20,
+    "left": 0.04,
+    "right": 0.17,
+    "actionRail": { "x": 0.84, "y": 0.46, "w": 0.13, "h": 0.34 }
+  },
+  "instagram_reels": {
+    "id": "instagram_reels",
+    "label": "Instagram Reels",
+    "top": 0.12,
+    "bottom": 0.21,
+    "left": 0.04,
+    "right": 0.16,
+    "actionRail": { "x": 0.85, "y": 0.50, "w": 0.12, "h": 0.30 }
+  },
+  "x": {
+    "id": "x",
+    "label": "X / Twitter",
+    "top": 0.08,
+    "bottom": 0.16,
+    "left": 0.04,
+    "right": 0.04,
+    "actionRail": null
+  }
+}

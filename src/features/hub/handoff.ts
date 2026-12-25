@@ -2,7 +2,17 @@
 
 import { useEffect, useRef } from "react";
 
-export type HandoffTarget = "downloader" | "checker" | "fps" | "overlay" | "blur" | "smooth";
+export type HandoffTarget =
+  | "downloader"
+  | "checker"
+  | "fps"
+  | "overlay"
+  | "blur"
+  | "smooth"
+  | "compress"
+  | "clipfix"
+  | "tools"
+  | "activity";
 
 export interface FpsHandoffPayload {
   filePath: string;
@@ -19,6 +29,23 @@ export interface BlurHandoffPayload {
 export interface SmoothHandoffPayload {
   filePath: string;
   source?: "downloader" | "fps" | "blur";
+}
+
+export interface CompressHandoffPayload {
+  filePath: string;
+}
+
+export interface ClipFixHandoffPayload {
+  filePath?: string;
+  tab?: "hdr" | "layout" | "loop";
+}
+
+export interface ToolsHandoffPayload {
+  tab?: "loudness" | "trim" | "reframe" | "subtitle" | "chain";
+}
+
+export interface ActivityHandoffPayload {
+  focusJobId?: string;
 }
 
 export interface DownloaderHandoffPayload {
@@ -44,6 +71,10 @@ export interface HandoffPayloadMap {
   overlay: OverlayHandoffPayload;
   blur: BlurHandoffPayload;
   smooth: SmoothHandoffPayload;
+  compress: CompressHandoffPayload;
+  clipfix: ClipFixHandoffPayload;
+  tools: ToolsHandoffPayload;
+  activity: ActivityHandoffPayload;
 }
 
 export interface HandoffEnvelope<T extends HandoffTarget = HandoffTarget> {
@@ -69,6 +100,10 @@ const pendingQueues: { [K in HandoffTarget]: Array<HandoffEnvelope<K>> } = {
   overlay: [],
   blur: [],
   smooth: [],
+  compress: [],
+  clipfix: [],
+  tools: [],
+  activity: [],
 };
 
 const targetListeners: {
@@ -80,6 +115,10 @@ const targetListeners: {
   overlay: new Set(),
   blur: new Set(),
   smooth: new Set(),
+  compress: new Set(),
+  clipfix: new Set(),
+  tools: new Set(),
+  activity: new Set(),
 };
 
 const navigationListeners = new Set<(target: HandoffTarget) => void>();

@@ -1,6 +1,6 @@
 [package]
 name = "x1t-hub"
-version = "2.0.1"
+version = "2.1.0"
 description = "X1T Hub - Downloader, TikTok Checker, FPS Patcher, Overlay"
 edition = "2021"
 default-run = "x1t-hub"
@@ -10,6 +10,7 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 x1t-core = { path = "../crates/x1t-core" }
+x1t-hw = { path = "../crates/x1t-hw" }
 x1t-fps = { path = "../crates/x1t-fps" }
 x1t-checker = { path = "../crates/x1t-checker" }
 x1t-ud = { path = "../crates/x1t-ud" }

@@ -43,7 +43,6 @@ interface ShellCommandPaletteProps {
   onOpenUiSettings: () => void;
   onOpenHubSettings: () => void;
   onReplayStartup: () => void;
-  onToggleQueueDrawer: () => void;
   onToggleLang: () => void;
   lang: "th" | "en";
 }
@@ -59,7 +58,6 @@ export function ShellCommandPalette({
   onOpenUiSettings,
   onOpenHubSettings,
   onReplayStartup,
-  onToggleQueueDrawer,
   onToggleLang,
   lang,
 }: ShellCommandPaletteProps) {
@@ -71,8 +69,8 @@ export function ShellCommandPalette({
     const moduleItems: CommandItem[] = SHELL_MODULES.map((m) => ({
       id: `mod-${m.id}`,
       group: "Modules",
-      title: m.label,
-      subtitle: m.subtitle,
+      title: lang === "th" && m.labelTh ? m.labelTh : m.label,
+      subtitle: lang === "th" && m.subtitleTh ? m.subtitleTh : m.subtitle,
       hint: m.keyHint,
       onSelect: () => onSelectTab(m.id),
     }));
@@ -127,7 +125,7 @@ export function ShellCommandPalette({
       {
         id: "act-pick-videos",
         group: "Actions",
-        title: "Pick Videos for Batch Queue",
+        title: "Pick Videos for Activity Queue",
         subtitle: "Open native file dialog and enqueue blur jobs",
         onSelect: onPickVideos,
       },
@@ -154,14 +152,6 @@ export function ShellCommandPalette({
         onSelect: onReplayStartup,
       },
       {
-        id: "act-drawer",
-        group: "Actions",
-        title: "Toggle Render Queue Drawer",
-        subtitle: "Show or hide batch queue panel (Layout A / B)",
-        hint: "Ctrl+J",
-        onSelect: onToggleQueueDrawer,
-      },
-      {
         id: "act-lang",
         group: "Actions",
         title: `Switch Language (${lang === "th" ? "EN" : "TH"})`,
@@ -182,7 +172,6 @@ export function ShellCommandPalette({
     onSelectLayout,
     onSelectTab,
     onToggleLang,
-    onToggleQueueDrawer,
   ]);
 
   const filtered = useMemo(() => {

@@ -284,7 +284,7 @@ pub(crate) fn is_watch_video(path: &Path) -> bool {
         .to_ascii_lowercase();
     ![
         "_lufs", "_trim", "_9x16", "_blur", "_x1tblur", "_x1t", "_patched", "_part", "_reframe",
-        "_sub", "_smooth",
+        "_sub", "_smooth", "_cmp",
     ]
     .iter()
     .any(|suf| stem.ends_with(suf))

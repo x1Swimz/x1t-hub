@@ -1,11 +1,20 @@
 ---
 tags: [type/hub, project/changelog]
-updated: 2026-12-23
+updated: 2026-12-25
 ---
 
 # Project Changelog Hub
 
 Root Obsidian hub for verified features, milestones, refactors, and bug fixes.
+
+## 2026-12-25 — [[2026-12-25-v2-1-clip-fix]]
+
+- Bumped version from `2.0.2` to `2.1.0` across `package.json`, `package-lock.json`, `Cargo.toml`, `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json`, `DownloaderApp.tsx`, and `Sidebar.tsx` (`stale_202_count=0`).
+- Added workspace crate [[x1t-hw]] (`crates/x1t-hw`) for Windows registry/RAM/GPU + `nvidia-smi` (2s timeout) probing, cached FFmpeg capability detection, optional `gifski.exe` validation (never bundled), and privacy-safe Markdown diagnostics in `SettingsView.tsx`.
+- Implemented [[clip-fix]] (`src-tauri/src/clip_fix.rs`) for HDR-to-SDR tone mapping (`libplacebo` + `zscale/tonemap` fallback), single-pass 9:16 vertical layouts with even-dimension crop clamping and trailing BT.709 `setparams`, and GIF 2-pass / `gifski` / Animated WebP / capability-gated Animated AVIF exports using `CREATE_NO_WINDOW`, `ChildJob`, `TempTracker`, and `150ms` throttled progress.
+- Added [[ClipFixWorkspace]] (`src/features/clip-fix/`, `Alt+9` in [[X1tShell]]) with `HDR to SDR`, `9:16 Vertical Layout` (draggable Facecam/Gameplay + `safeZones.json` overlay canvas), and `GIF / WebP / AVIF Studio` wired to [[batch-queue]], Open Folder, and Windows clipboard copy.
+- **Verification & Build:** `.\scripts\qc.ps1 -Build` passed 8/9 gates (`139` workspace + `1` ignored incl. `x1t-hw` `3`, `84` `src-tauri` incl. `clip_fix::tests` `7`), built unsigned `x1t-hub.exe` (`10,525,184` B, SHA-256 `CB8621B324BA67CF87A78620079255CDB25749AFC913CE04E7F6D83D32210923`) and `X1T Hub_2.1.0_x64-setup.exe` (`61,903,114` B / `59.04 MiB`, SHA-256 `480AAF0B2B9588EC6ACF493C902561547CD7CFC0C95E0FAD3A614034F5EE4401`), exiting `1` only at updater `.sig` signing (`TAURI_SIGNING_PRIVATE_KEY` unset; unsigned NSIS chosen). `experiments/` excluded from git.
+- **Modules:** [[x1t-hw]], [[clip-fix]], [[ClipFixWorkspace]], [[x1t-core]], [[batch-queue]], [[X1tShell]]
 
 ## 2026-12-23 — [[2026-12-23-align-x1t-haze-with-zilem]]
 

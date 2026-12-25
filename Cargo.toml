@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/x1t-core",
+    "crates/x1t-hw",
     "crates/x1t-fps",
     "crates/x1t-checker",
     "crates/x1t-ud",
@@ -12,7 +13,7 @@ members = [
 exclude = ["src-tauri"]
 
 [workspace.package]
-version = "2.0.1"
+version = "2.1.0"
 edition = "2021"
 license = "MIT"
 

@@ -19,9 +19,6 @@ export interface X1tUiPrefs {
   fontScale: number;
   density: UiDensity;
   leftRailWidth: number;
-  dockRightWidth: number;
-  studioRightWidth: number;
-  drawerHeight: number;
   bentoContainerWidth: BentoContainerWidth;
   bentoPresetCols: 2 | 3;
 }
@@ -32,16 +29,10 @@ export const PREF_BOUNDS = {
   motionSpeed: { min: 0.5, max: 1.5, step: 0.1 },
   fontScale: { min: 90, max: 140, step: 5 },
   leftRailWidth: { min: 180, max: 340, step: 4 },
-  dockRightWidth: { min: 300, max: 560, step: 4 },
-  studioRightWidth: { min: 300, max: 520, step: 4 },
-  drawerHeight: { min: 200, max: 520, step: 4 },
 } as const;
 
 export const DEFAULT_PANEL_PREFS = {
   leftRailWidth: 216,
-  dockRightWidth: 312,
-  studioRightWidth: 308,
-  drawerHeight: 340,
   bentoContainerWidth: "wide" as BentoContainerWidth,
   bentoPresetCols: 3 as 2 | 3,
 };
@@ -66,14 +57,14 @@ export const SHELL_LAYOUT_OPTIONS: Array<{
   {
     id: "dock",
     short: "C",
-    label: "Dock + Rail",
-    desc: "Collapsible left rail + permanent right render queue",
+    label: "Sidebar + Workspace",
+    desc: "Collapsible left rail + full-width workspace",
   },
   {
     id: "studio",
     short: "A",
-    label: "5-Zone Studio",
-    desc: "Left rail + inspector + slide-up queue drawer (Ctrl+J)",
+    label: "Focused Studio",
+    desc: "Left rail + full-width stage (Ctrl+J opens Activity)",
   },
   {
     id: "bento",
@@ -109,8 +100,11 @@ export const BENTO_WIDTH_OPTIONS: Array<{ id: BentoContainerWidth; label: string
 export interface ShellModuleMeta {
   id: HandoffTarget;
   label: string;
+  labelTh?: string;
   shortLabel: string;
+  shortLabelTh?: string;
   subtitle: string;
+  subtitleTh?: string;
   group: ShellModuleGroup;
   keyHint: string;
 }
@@ -157,6 +151,48 @@ export const SHELL_MODULES: ShellModuleMeta[] = [
     subtitle: "AI frame interpolation (DirectML / ONNX)",
     group: "Video",
     keyHint: "Alt+6",
+  },
+  {
+    id: "compress",
+    label: "Target Size Compress",
+    shortLabel: "Compress",
+    subtitle: "Compress videos under Discord or custom MB limits (NVENC / 2-Pass CPU)",
+    subtitleTh: "บีบอัดวิดีโอให้ไม่เกินขนาด Discord หรือ MB ที่กำหนด (NVENC / 2-Pass CPU)",
+    group: "Video",
+    keyHint: "Alt+7",
+  },
+  {
+    id: "clipfix",
+    label: "Clip Fix",
+    labelTh: "Clip Fix",
+    shortLabel: "Clip Fix",
+    shortLabelTh: "Clip Fix",
+    subtitle: "HDR-to-SDR tone mapping, 9:16 facecam layout & GIF/WebP/AVIF studio",
+    subtitleTh: "แปลงสี HDR เป็น SDR, เลย์เอาต์ 9:16 พร้อม Safe-Zone และส่งออก GIF/WebP/AVIF",
+    group: "Video",
+    keyHint: "Alt+9",
+  },
+  {
+    id: "tools",
+    label: "Video Tools",
+    labelTh: "เครื่องมือวิดีโอ",
+    shortLabel: "Video Tools",
+    shortLabelTh: "เครื่องมือวิดีโอ",
+    subtitle: "Loudness (LUFS), lossless trim, 9:16 reframe, subtitles & watch chain",
+    subtitleTh: "ปรับเสียง LUFS, ตัดไฟล์, จัดเฟรม 9:16, ซับไตเติล และ Watch Chain",
+    group: "Video",
+    keyHint: "Alt+8",
+  },
+  {
+    id: "activity",
+    label: "Activity",
+    labelTh: "กิจกรรม / คิวงาน",
+    shortLabel: "Activity",
+    shortLabelTh: "กิจกรรม / คิวงาน",
+    subtitle: "Live render & compress queue, GPU usage, size delta & outputs",
+    subtitleTh: "ติดตามคิวงานเรนเดอร์และบีบอัด การใช้ GPU และไฟล์ผลลัพธ์",
+    group: "System",
+    keyHint: "Ctrl+J",
   },
   {
     id: "overlay",
@@ -211,19 +247,6 @@ export function sanitizeUiPrefs(raw: unknown): X1tUiPrefs {
       : DEFAULT_UI_PREFS.density,
     leftRailWidth: Math.round(
       readNum(obj.leftRailWidth, DEFAULT_UI_PREFS.leftRailWidth, PREF_BOUNDS.leftRailWidth)
-    ),
-    dockRightWidth: Math.round(
-      readNum(obj.dockRightWidth, DEFAULT_UI_PREFS.dockRightWidth, PREF_BOUNDS.dockRightWidth)
-    ),
-    studioRightWidth: Math.round(
-      readNum(
-        obj.studioRightWidth,
-        DEFAULT_UI_PREFS.studioRightWidth,
-        PREF_BOUNDS.studioRightWidth
-      )
-    ),
-    drawerHeight: Math.round(
-      readNum(obj.drawerHeight, DEFAULT_UI_PREFS.drawerHeight, PREF_BOUNDS.drawerHeight)
     ),
     bentoContainerWidth: widths.includes(obj.bentoContainerWidth as BentoContainerWidth)
       ? (obj.bentoContainerWidth as BentoContainerWidth)

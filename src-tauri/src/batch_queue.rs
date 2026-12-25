@@ -1,4 +1,6 @@
 use crate::blur_tools::{self, BlurJobManager};
+use crate::clip_fix;
+use crate::compress_tools;
 use crate::smooth_tools;
 use crate::subtitles;
 use crate::ud::CREATE_NO_WINDOW;
@@ -39,6 +41,10 @@ pub struct BatchJob {
     pub output: Option<String>,
     pub error: Option<String>,
     pub retries: u32,
+    #[serde(default)]
+    pub input_size_bytes: Option<u64>,
+    #[serde(default)]
+    pub output_size_bytes: Option<u64>,
     #[serde(default)]
     pub kind: JobKind,
 }
@@ -86,6 +92,7 @@ impl BatchQueueCore {
             if trimmed.is_empty() {
                 continue;
             }
+            let input_size_bytes = std::fs::metadata(&trimmed).ok().map(|m| m.len());
             let job = BatchJob {
                 id: uuid::Uuid::new_v4().simple().to_string(),
                 input: trimmed,
@@ -98,6 +105,8 @@ impl BatchQueueCore {
                 output: None,
                 error: None,
                 retries: 0,
+                input_size_bytes,
+                output_size_bytes: None,
                 kind: kind.clone(),
             };
             self.jobs.push_back(job.clone());
@@ -138,6 +147,9 @@ impl BatchQueueCore {
         if let Some(job) = self.jobs.iter_mut().find(|j| j.id == id) {
             job.status = JobStatus::Done;
             job.progress = 100.0;
+            job.output_size_bytes = output
+                .as_deref()
+                .and_then(|p| std::fs::metadata(p).ok().map(|m| m.len()));
             job.output = output;
             job.error = None;
         }
@@ -566,6 +578,26 @@ impl BatchQueueManager {
                     fonts_dir.as_deref(),
                 )
                 .map(Some),
+                JobKind::Compress { req } => compress_tools::run_compress_job(
+                    &app_handle,
+                    &queue_mgr,
+                    &blur_mgr,
+                    &job.id,
+                    req,
+                ),
+                JobKind::HdrToSdr { req } => {
+                    clip_fix::run_hdr_to_sdr_job(&app_handle, &queue_mgr, &blur_mgr, &job.id, req)
+                }
+                JobKind::VerticalLayout { req } => clip_fix::run_vertical_layout_job(
+                    &app_handle,
+                    &queue_mgr,
+                    &blur_mgr,
+                    &job.id,
+                    req,
+                ),
+                JobKind::LoopExport { req } => {
+                    clip_fix::run_loop_export_job(&app_handle, &queue_mgr, &blur_mgr, &job.id, req)
+                }
                 kind => video_tools::run_video_tool_job(
                     &app_handle,
                     &blur_mgr,

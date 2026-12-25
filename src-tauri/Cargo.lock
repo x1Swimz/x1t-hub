@@ -6439,7 +6439,7 @@ checksum = "ea6fc2961e4ef194dcbfe56bb845534d0dc8098940c7e5c012a258bfec6701bd"
 
 [[package]]
 name = "x1t-blur"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "futures-util",
  "half",
@@ -6457,7 +6457,7 @@ dependencies = [
 
 [[package]]
 name = "x1t-checker"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -6478,7 +6478,7 @@ dependencies = [
 
 [[package]]
 name = "x1t-core"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "chrono",
  "serde",
@@ -6490,7 +6490,7 @@ dependencies = [
 
 [[package]]
 name = "x1t-fps"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "chrono",
  "serde",
@@ -6504,7 +6504,7 @@ dependencies = [
 
 [[package]]
 name = "x1t-hub"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "arboard",
  "base64 0.22.1",
@@ -6528,13 +6528,24 @@ dependencies = [
  "x1t-checker",
  "x1t-core",
  "x1t-fps",
+ "x1t-hw",
  "x1t-smooth",
  "x1t-ud",
 ]
 
 [[package]]
+name = "x1t-hw"
+version = "2.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "windows-sys 0.59.0",
+ "x1t-core",
+]
+
+[[package]]
 name = "x1t-smooth"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -6547,7 +6558,7 @@ dependencies = [
 
 [[package]]
 name = "x1t-ud"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "axum",

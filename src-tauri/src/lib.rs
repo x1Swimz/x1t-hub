@@ -1,6 +1,8 @@
 pub mod batch_queue;
 pub mod blur_tools;
+pub mod clip_fix;
 pub mod commands;
+pub mod compress_tools;
 pub mod fps_tools;
 pub mod overlay_profiles;
 pub mod platform;
@@ -173,6 +175,22 @@ pub fn run() {
             commands::read_srt_file,
             commands::save_srt_file,
             commands::burn_srt_into_video,
+            commands::preview_compress_plan,
+            commands::enqueue_target_compress,
+            commands::copy_file_to_clipboard,
+            commands::probe_compress_files,
+            commands::get_hardware_diagnostics,
+            commands::refresh_hardware_diagnostics,
+            commands::get_diagnostics_markdown,
+            commands::get_clip_fix_settings,
+            commands::set_clip_fix_settings,
+            commands::pick_gifski_binary,
+            commands::probe_clip_fix_media,
+            commands::generate_hdr_preview_pair,
+            commands::generate_layout_preview_frame,
+            commands::enqueue_hdr_to_sdr,
+            commands::enqueue_vertical_layout,
+            commands::enqueue_loop_export,
             overlay_profiles::overlay_list_profiles,
             overlay_profiles::overlay_switch_profile,
             overlay_profiles::overlay_create_profile,
@@ -184,6 +202,7 @@ pub fn run() {
             commands::pick_cookies_file,
             commands::save_video_dialog,
             commands::reveal_file,
+            commands::reveal_file_in_explorer,
             commands::drag_file_out,
             platform::get_app_prefs,
             platform::set_close_to_tray,
