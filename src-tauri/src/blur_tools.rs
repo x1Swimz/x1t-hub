@@ -1923,6 +1923,26 @@ pub fn get_native_runtime_status(
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn should_emit_runtime_progress(
+    last_emit: &mut Option<Instant>,
+    stage: &str,
+    percent: f64,
+    now: Instant,
+) -> bool {
+    let is_terminal = stage == "done" || stage == "error" || percent >= 100.0;
+    if is_terminal
+        || last_emit.is_none_or(|t| {
+            now.saturating_duration_since(t) >= std::time::Duration::from_millis(150)
+        })
+    {
+        *last_emit = Some(now);
+        true
+    } else {
+        false
+    }
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub async fn install_native_runtime(
     app: AppHandle,
     manager: &BlurJobManager,
@@ -1934,6 +1954,7 @@ pub async fn install_native_runtime(
     let resolved_svfi = resolve_svfi_dir(svfi_dir.as_deref()).map(|(dir, _, _)| dir);
     let runtime_root = x1t_blur::rife::managed_blur_runtime_dir();
     let manifest = x1t_blur::manifest::RuntimeManifest::default();
+    let mut last_emit: Option<Instant> = None;
 
     x1t_blur::runtime_manager::install_default_runtime(
         &runtime_root,
@@ -1941,7 +1962,14 @@ pub async fn install_native_runtime(
         &manifest,
         manager.install_cancel_flag(),
         |prog| {
-            let _ = app.emit("x1t:blur-runtime-progress", &prog);
+            if should_emit_runtime_progress(
+                &mut last_emit,
+                &prog.stage,
+                prog.percent,
+                Instant::now(),
+            ) {
+                let _ = app.emit("x1t:blur-runtime-progress", &prog);
+            }
         },
     )
     .await
@@ -1966,6 +1994,7 @@ pub async fn install_gpu_pack(
     let runtime_root = x1t_blur::rife::managed_blur_runtime_dir();
     let ort_gpu_dir = x1t_blur::rife::managed_ort_gpu_dir();
     let manifest = x1t_blur::manifest::RuntimeManifest::default();
+    let mut last_emit: Option<Instant> = None;
 
     x1t_blur::runtime_manager::install_gpu_runtime_pack(
         &runtime_root,
@@ -1974,7 +2003,14 @@ pub async fn install_gpu_pack(
         &manifest,
         manager.install_cancel_flag(),
         |prog| {
-            let _ = app.emit("x1t:blur-runtime-progress", &prog);
+            if should_emit_runtime_progress(
+                &mut last_emit,
+                &prog.stage,
+                prog.percent,
+                Instant::now(),
+            ) {
+                let _ = app.emit("x1t:blur-runtime-progress", &prog);
+            }
         },
     )
     .await
