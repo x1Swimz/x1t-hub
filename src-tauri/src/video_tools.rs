@@ -2,9 +2,34 @@ use crate::blur_tools::BlurJobManager;
 use crate::fps_tools::{self, shell_path};
 use crate::ud::CREATE_NO_WINDOW;
 use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use tauri::AppHandle;
+
+const MAX_STDERR_TAIL_BYTES: usize = 64 * 1024;
+
+fn read_tail_bytes<R: Read>(mut reader: R, limit: usize) -> Vec<u8> {
+    let mut tail: VecDeque<u8> = VecDeque::with_capacity(limit.min(8192));
+    let mut chunk = [0u8; 4096];
+    while let Ok(n) = reader.read(&mut chunk) {
+        if n == 0 {
+            break;
+        }
+        if n >= limit {
+            tail.clear();
+            tail.extend(&chunk[n - limit..n]);
+            continue;
+        }
+        let overflow = (tail.len() + n).saturating_sub(limit);
+        if overflow > 0 {
+            tail.drain(..overflow);
+        }
+        tail.extend(&chunk[..n]);
+    }
+    tail.into_iter().collect()
+}
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -332,20 +357,27 @@ pub(crate) fn run_ffmpeg_managed(
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
 
-    let child = cmd
+    let mut child = cmd
         .spawn()
         .map_err(|e| format!("Failed to spawn ffmpeg: {e}"))?;
     let pid = child.id();
     manager.register_pid(pid);
-    let out = child.wait_with_output();
+    let stderr_handle = child
+        .stderr
+        .take()
+        .map(|s| std::thread::spawn(move || read_tail_bytes(s, MAX_STDERR_TAIL_BYTES)));
+    let status = child.wait();
     manager.unregister_pid(pid);
+    let stderr_bytes = stderr_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
 
-    let out = out.map_err(|e| format!("FFmpeg wait error: {e}"))?;
-    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    let status = status.map_err(|e| format!("FFmpeg wait error: {e}"))?;
+    let stderr = String::from_utf8_lossy(&stderr_bytes).into_owned();
     if manager.is_cancelled() {
         return Err("Cancelled".to_string());
     }
-    if !out.status.success() {
+    if !status.success() {
         let tail = stderr
             .lines()
             .rev()
@@ -612,5 +644,14 @@ mod tests {
         assert!(validate_job_kind(&valid).is_ok());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_tail_bytes_keeps_trailing_slice_only() {
+        let mut data = vec![b'x'; 5000];
+        data.extend_from_slice(b"TAIL_MARKER");
+        let tail = read_tail_bytes(std::io::Cursor::new(data), 32);
+        assert_eq!(tail.len(), 32);
+        assert!(tail.ends_with(b"TAIL_MARKER"));
     }
 }
