@@ -3,6 +3,7 @@ use crate::blur_tools::BlurJobManager;
 use crate::fps_tools::{self, shell_path};
 use crate::ud::CREATE_NO_WINDOW;
 use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -637,20 +638,32 @@ fn run_ffmpeg_with_progress(p: &FfmpegRunParams<'_>) -> Result<(), String> {
 
     let stderr_handle = child.stderr.take().map(|err| {
         std::thread::spawn(move || {
-            let mut buf = String::new();
-            let reader = BufReader::new(err);
-            for line in reader.lines().map_while(Result::ok) {
-                buf.push_str(&line);
-                buf.push('\n');
+            let mut tail: VecDeque<String> = VecDeque::with_capacity(5);
+            let mut line = String::new();
+            let mut reader = BufReader::new(err);
+            while let Ok(n) = reader.read_line(&mut line) {
+                if n == 0 {
+                    break;
+                }
+                let trimmed = line.trim_end_matches(&['\r', '\n'][..]);
+                if tail.len() >= 5 {
+                    tail.pop_front();
+                }
+                tail.push_back(trimmed.chars().take(512).collect());
+                line.clear();
             }
-            buf
+            tail
         })
     });
 
     if let Some(stdout) = child.stdout.take() {
-        let reader = BufReader::new(stdout);
+        let mut reader = BufReader::new(stdout);
+        let mut line = String::new();
         let mut last_emit = -1.0_f64;
-        for line in reader.lines().map_while(Result::ok) {
+        while let Ok(n) = reader.read_line(&mut line) {
+            if n == 0 {
+                break;
+            }
             if let Some(val) = line.strip_prefix("out_time_us=") {
                 if let Ok(us) = val.trim().parse::<f64>() {
                     if p.duration_sec > 0.0 {
@@ -669,12 +682,13 @@ fn run_ffmpeg_with_progress(p: &FfmpegRunParams<'_>) -> Result<(), String> {
                     }
                 }
             }
+            line.clear();
         }
     }
 
     let status = child.wait();
     p.manager.unregister_pid(pid);
-    let stderr = stderr_handle
+    let stderr_tail = stderr_handle
         .and_then(|h| h.join().ok())
         .unwrap_or_default();
 
@@ -683,15 +697,7 @@ fn run_ffmpeg_with_progress(p: &FfmpegRunParams<'_>) -> Result<(), String> {
     }
     let status = status.map_err(|e| format!("FFmpeg wait error: {e}"))?;
     if !status.success() {
-        let tail = stderr
-            .lines()
-            .rev()
-            .take(5)
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-            .collect::<Vec<_>>()
-            .join(" | ");
+        let tail = stderr_tail.into_iter().collect::<Vec<_>>().join(" | ");
         return Err(format!("FFmpeg failed: {tail}"));
     }
     Ok(())
