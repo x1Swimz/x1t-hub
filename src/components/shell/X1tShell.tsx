@@ -51,7 +51,6 @@ import {
   queueBaseName,
   useBatchQueue,
 } from "@/features/hub/batchQueue";
-import { HubSettingsView } from "@/features/settings/SettingsView";
 import { readStoredLang, setLang as persistLang } from "@/features/system/lang";
 import { UpdateBanner } from "@/features/update/UpdateBanner";
 import { useAppUpdate } from "@/features/update/useAppUpdate";
@@ -127,6 +126,10 @@ const ActivityWorkspace = dynamic(
 );
 const FrameCompareModal = dynamic(
   () => import("@/features/hub/FrameCompareModal").then((m) => m.FrameCompareModal),
+  { ssr: false }
+);
+const HubSettingsView = dynamic(
+  () => import("@/features/settings/SettingsView").then((m) => m.HubSettingsView),
   { ssr: false }
 );
 
@@ -1463,13 +1466,15 @@ export function X1tShell() {
                 />
               </div>
             )}
-            <HubSettingsView
-              open={hubSettingsOpen}
-              lang={lang}
-              onClose={() => setHubSettingsOpen(false)}
-              onNavigateTab={selectTab}
-              updater={updater}
-            />
+            {hubSettingsOpen && (
+              <HubSettingsView
+                open={hubSettingsOpen}
+                lang={lang}
+                onClose={() => setHubSettingsOpen(false)}
+                onNavigateTab={selectTab}
+                updater={updater}
+              />
+            )}
           </div>
         </main>
       </div>
