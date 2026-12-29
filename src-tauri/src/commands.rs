@@ -342,8 +342,7 @@ pub fn overlay_start(app: AppHandle, panel: bool) -> Result<(), String> {
         .map_err(|e| format!("failed to start overlay: {e}"))
 }
 
-#[tauri::command]
-pub fn overlay_running() -> bool {
+fn is_overlay_running() -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -365,6 +364,13 @@ pub fn overlay_running() -> bool {
 }
 
 #[tauri::command]
+pub async fn overlay_running() -> bool {
+    tauri::async_runtime::spawn_blocking(is_overlay_running)
+        .await
+        .unwrap_or(false)
+}
+
+#[tauri::command]
 pub async fn overlay_stop() -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(|| {
         #[cfg(windows)]
@@ -375,7 +381,7 @@ pub async fn overlay_stop() -> Result<(), String> {
                 .creation_flags(CREATE_NO_WINDOW)
                 .status()
                 .map_err(|e| e.to_string())?;
-            if !status.success() && overlay_running() {
+            if !status.success() && is_overlay_running() {
                 let _ = Command::new("powershell")
                     .args([
                         "-NoProfile",
@@ -388,7 +394,7 @@ pub async fn overlay_stop() -> Result<(), String> {
                     .status()
                     .map_err(|e| e.to_string())?;
             }
-            if overlay_running() {
+            if is_overlay_running() {
                 return Err("Overlay is still running (elevation cancelled or failed).".into());
             }
         }
