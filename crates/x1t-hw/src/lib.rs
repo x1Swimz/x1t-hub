@@ -184,6 +184,15 @@ fn probe_hardware_uncached(
     }
 }
 
+const MAX_CMD_OUTPUT_BYTES: usize = 256 * 1024;
+
+fn read_capped<R: Read>(mut reader: R, limit: usize) -> Vec<u8> {
+    let mut buf = Vec::new();
+    let _ = reader.by_ref().take(limit as u64).read_to_end(&mut buf);
+    let _ = std::io::copy(&mut reader, &mut std::io::sink());
+    buf
+}
+
 pub fn run_command_with_timeout(
     program: &Path,
     args: &[&str],
@@ -203,18 +212,13 @@ pub fn run_command_with_timeout(
         let _ = j.assign_pid(child.id());
     }
 
-    let stdout_handle = child.stdout.take().map(|mut s| {
-        std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            let _ = s.read_to_end(&mut buf);
-            buf
-        })
-    });
+    let stdout_handle = child
+        .stdout
+        .take()
+        .map(|s| std::thread::spawn(move || read_capped(s, MAX_CMD_OUTPUT_BYTES)));
     let stderr_handle = child.stderr.take().map(|mut s| {
         std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            let _ = s.read_to_end(&mut buf);
-            buf
+            let _ = std::io::copy(&mut s, &mut std::io::sink());
         })
     });
 
@@ -248,7 +252,7 @@ pub fn run_command_with_timeout(
         .and_then(|h| h.join().ok())
         .map(|b| String::from_utf8_lossy(&b).into_owned())
         .unwrap_or_default();
-    let _stderr = stderr_handle.and_then(|h| h.join().ok());
+    let _ = stderr_handle.and_then(|h| h.join().ok());
 
     status.filter(|st| st.success()).map(|_| stdout)
 }
@@ -931,5 +935,16 @@ File formats:
         assert!(md.contains("detected (external)"));
         assert!(!md.contains("secret_user"));
         assert!(!md.contains(r"C:\Users"));
+    }
+
+    #[test]
+    fn read_capped_retains_prefix_and_drains_remaining_bytes() {
+        let mut payload = vec![b'a'; 100];
+        payload.extend(std::iter::repeat_n(b'b', 50));
+        let mut cursor = std::io::Cursor::new(payload);
+        let retained = read_capped(&mut cursor, 64);
+        assert_eq!(retained.len(), 64);
+        assert!(retained.iter().all(|&b| b == b'a'));
+        assert_eq!(cursor.position(), 150);
     }
 }
