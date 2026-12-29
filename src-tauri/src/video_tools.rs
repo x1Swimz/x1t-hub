@@ -1,12 +1,14 @@
+use crate::batch_queue::BatchQueueManager;
 use crate::blur_tools::BlurJobManager;
 use crate::fps_tools::{self, shell_path};
+use crate::subtitles::{finalize_partial_file, partial_output_path, RemovePartialOnDrop};
 use crate::ud::CREATE_NO_WINDOW;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 
 const MAX_STDERR_TAIL_BYTES: usize = 64 * 1024;
 
@@ -392,6 +394,26 @@ pub(crate) fn run_ffmpeg_managed(
     Ok(stderr)
 }
 
+fn run_atomic_video_out<F>(app: &AppHandle, final_out: &Path, tag: &str, f: F) -> Result<(), String>
+where
+    F: FnOnce(&Path) -> Result<(), String>,
+{
+    let partial = partial_output_path(final_out, tag);
+    let tracker_id = format!("vt-{tag}-{}", uuid::Uuid::new_v4().simple());
+    if let Some(queue) = app.try_state::<BatchQueueManager>() {
+        queue.register_temp_path(&tracker_id, partial.clone());
+    }
+    let _partial_guard = RemovePartialOnDrop(partial.clone());
+    let res = (|| {
+        f(&partial)?;
+        finalize_partial_file(&partial, final_out)
+    })();
+    if let Some(queue) = app.try_state::<BatchQueueManager>() {
+        queue.cleanup_temp_job(&tracker_id);
+    }
+    res
+}
+
 pub fn run_video_tool_job(
     app: &AppHandle,
     manager: &BlurJobManager,
@@ -414,14 +436,20 @@ pub fn run_video_tool_job(
         JobKind::Loudness { fast } => {
             let out = sibling_output(input, "lufs");
             if *fast {
-                let args = build_loudnorm_fast_args(input, &out);
-                run_ffmpeg_managed(&ff_paths.ffmpeg, &args, manager)?;
+                run_atomic_video_out(app, &out, "lufs", |partial| {
+                    let args = build_loudnorm_fast_args(input, partial);
+                    run_ffmpeg_managed(&ff_paths.ffmpeg, &args, manager)?;
+                    Ok(())
+                })?;
             } else {
                 let p1_args = build_loudnorm_pass1_args(input);
                 let stderr = run_ffmpeg_managed(&ff_paths.ffmpeg, &p1_args, manager)?;
                 let stats = parse_loudnorm_json(&stderr)?;
-                let p2_args = build_loudnorm_pass2_args(input, &out, &stats);
-                run_ffmpeg_managed(&ff_paths.ffmpeg, &p2_args, manager)?;
+                run_atomic_video_out(app, &out, "lufs", |partial| {
+                    let p2_args = build_loudnorm_pass2_args(input, partial, &stats);
+                    run_ffmpeg_managed(&ff_paths.ffmpeg, &p2_args, manager)?;
+                    Ok(())
+                })?;
             }
             Ok(Some(out.to_string_lossy().into_owned()))
         }
@@ -441,16 +469,23 @@ pub fn run_video_tool_job(
                 for idx in 0..*n {
                     let s = format!("{:.3}", seg * f64::from(idx));
                     let e = format!("{:.3}", seg * f64::from(idx + 1));
-                    let out = sibling_output(input, &format!("part{}", idx + 1));
-                    let args = build_trim_args(input, &out, Some(&s), Some(&e));
-                    run_ffmpeg_managed(&ff_paths.ffmpeg, &args, manager)?;
+                    let tag = format!("part{}", idx + 1);
+                    let out = sibling_output(input, &tag);
+                    run_atomic_video_out(app, &out, &tag, |partial| {
+                        let args = build_trim_args(input, partial, Some(&s), Some(&e));
+                        run_ffmpeg_managed(&ff_paths.ffmpeg, &args, manager)?;
+                        Ok(())
+                    })?;
                     last_out = Some(out.to_string_lossy().into_owned());
                 }
                 Ok(last_out)
             } else {
                 let out = sibling_output(input, "trim");
-                let args = build_trim_args(input, &out, start.as_deref(), end.as_deref());
-                run_ffmpeg_managed(&ff_paths.ffmpeg, &args, manager)?;
+                run_atomic_video_out(app, &out, "trim", |partial| {
+                    let args = build_trim_args(input, partial, start.as_deref(), end.as_deref());
+                    run_ffmpeg_managed(&ff_paths.ffmpeg, &args, manager)?;
+                    Ok(())
+                })?;
                 Ok(Some(out.to_string_lossy().into_owned()))
             }
         }
@@ -461,8 +496,11 @@ pub fn run_video_tool_job(
                 validate_crop_bounds(crop, Some(info.width), Some(info.height))?;
             }
             let out = sibling_output(input, "9x16");
-            let args = build_reframe_args(input, &out, facecam.as_ref());
-            run_ffmpeg_managed(&ff_paths.ffmpeg, &args, manager)?;
+            run_atomic_video_out(app, &out, "9x16", |partial| {
+                let args = build_reframe_args(input, partial, facecam.as_ref());
+                run_ffmpeg_managed(&ff_paths.ffmpeg, &args, manager)?;
+                Ok(())
+            })?;
             Ok(Some(out.to_string_lossy().into_owned()))
         }
         JobKind::Workflow { .. } => {

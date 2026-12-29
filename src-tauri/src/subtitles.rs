@@ -271,6 +271,37 @@ fn sibling_with_suffix_ext(input: &Path, suffix: &str, ext: &str) -> PathBuf {
     parent.join(format!("{stem}{suffix}.{ext}"))
 }
 
+pub(crate) fn partial_output_path(final_path: &Path, tag: &str) -> PathBuf {
+    let parent = final_path.parent().unwrap_or_else(|| Path::new("."));
+    let stem = final_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("output");
+    let ext = final_path
+        .extension()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("mp4");
+    parent.join(format!(".{stem}.{tag}.part.{ext}"))
+}
+
+pub(crate) struct RemovePartialOnDrop(pub(crate) PathBuf);
+
+impl Drop for RemovePartialOnDrop {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+pub(crate) fn finalize_partial_file(partial: &Path, final_path: &Path) -> Result<(), String> {
+    if final_path.exists() {
+        let _ = std::fs::remove_file(final_path);
+    }
+    std::fs::rename(partial, final_path)
+        .map_err(|e| format!("Failed to finalize output {}: {e}", final_path.display()))
+}
+
 pub fn run_subtitle_job(
     app: &AppHandle,
     queue: &BatchQueueManager,
