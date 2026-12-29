@@ -51,7 +51,6 @@ import {
   queueBaseName,
   useBatchQueue,
 } from "@/features/hub/batchQueue";
-import { FrameCompareModal } from "@/features/hub/FrameCompareModal";
 import { HubSettingsView } from "@/features/settings/SettingsView";
 import { readStoredLang, setLang as persistLang } from "@/features/system/lang";
 import { UpdateBanner } from "@/features/update/UpdateBanner";
@@ -125,6 +124,10 @@ const VideoToolsWorkspace = dynamic(
 const ActivityWorkspace = dynamic(
   () => import("@/features/hub/ActivityWorkspace").then((m) => m.ActivityWorkspace),
   { ssr: false, loading: TabFallback }
+);
+const FrameCompareModal = dynamic(
+  () => import("@/features/hub/FrameCompareModal").then((m) => m.FrameCompareModal),
+  { ssr: false }
 );
 
 const DL_SUBVIEWS: Array<{ id: SidebarView; label: string; Icon: typeof Download }> = [
