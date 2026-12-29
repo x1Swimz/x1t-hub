@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useState } from "react";
+import { memo, useCallback, useMemo, useState } from "react";
 import {
   AlertTriangle,
   Captions,
@@ -99,11 +99,191 @@ export interface ActivityWorkspaceProps {
   jobs: BatchJob[];
   gpu: GpuStats | null;
   activeProgress: number | null;
-  onCancel: (id: string) => void;
-  onRetry: (id: string) => void;
-  onClearDone: () => void;
+  onCancel: (id: string) => void | Promise<void>;
+  onRetry: (id: string) => void | Promise<void>;
+  onClearDone: () => void | Promise<void>;
   onCompare: (beforePath: string, afterPath: string) => void;
 }
+
+interface ActivityJobCardProps {
+  job: BatchJob;
+  pct: number;
+  copied: boolean;
+  t: (typeof COPY)[Lang];
+  onOpenFolder: (outputPath: string) => void;
+  onCopyFile: (jobId: string, outputPath: string) => void;
+  onEditSrt: (job: BatchJob, outputPath: string) => void;
+  onCompare: (beforePath: string, afterPath: string) => void;
+  onRetry: (id: string) => void | Promise<void>;
+  onCancel: (id: string) => void | Promise<void>;
+}
+
+const ActivityJobCard = memo(function ActivityJobCard({
+  job,
+  pct,
+  copied,
+  t,
+  onOpenFolder,
+  onCopyFile,
+  onEditSrt,
+  onCompare,
+  onRetry,
+  onCancel,
+}: ActivityJobCardProps) {
+  const presetLabel = jobPresetBadge(job.kind);
+  const delta =
+    job.status === "done"
+      ? formatSizeDelta(job.input_size_bytes, job.output_size_bytes)
+      : null;
+  const outputPath = job.output ?? null;
+  const isSrt = Boolean(outputPath && outputPath.toLowerCase().endsWith(".srt"));
+
+  return (
+    <li className="rounded-[12px] border border-[var(--border)] bg-[var(--panel)] p-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 flex-1 items-center gap-2">
+          <span
+            title={job.input}
+            className="x1t-t-sm min-w-0 truncate font-semibold text-[var(--text)]"
+          >
+            {queueBaseName(job.input)}
+          </span>
+          <span className="shrink-0 rounded-[6px] border border-[var(--border)] bg-[var(--raised)] px-2 py-0.5 text-[10.5px] font-semibold uppercase tracking-wide text-[var(--text2)]">
+            {jobTypeBadge(job.kind)}
+          </span>
+          {presetLabel && (
+            <span className="x1t-num shrink-0 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--muted)]">
+              {presetLabel}
+            </span>
+          )}
+        </div>
+
+        <span
+          className={`shrink-0 rounded-[6px] border px-2 py-0.5 text-[10.5px] font-semibold tracking-wide ${STATUS_STYLE[job.status]}`}
+        >
+          {STATUS_LABEL[job.status]}
+        </span>
+      </div>
+
+      {(job.status === "running" || job.status === "paused" || job.status === "done") && (
+        <div className="mt-3 flex items-center gap-3">
+          <div className="h-2 flex-1 overflow-hidden rounded-full bg-[var(--raised)]">
+            <div
+              className={`h-full rounded-full transition-[width] duration-200 ease-out ${
+                job.status === "done" ? "bg-emerald-400" : "bg-[#e5384f]"
+              }`}
+              style={{ width: `${Math.round(pct)}%` }}
+            />
+          </div>
+          <span className="x1t-num w-10 text-right text-[12px] font-medium text-[var(--text2)]">
+            {Math.round(pct)}%
+          </span>
+        </div>
+      )}
+
+      {delta && (
+        <p className="x1t-num mt-2 text-[12px] font-medium text-emerald-300">{delta}</p>
+      )}
+
+      {job.status === "done" && outputPath && (
+        <p title={outputPath} className="mt-1 truncate text-[11px] text-[var(--muted)]">
+          {outputPath}
+        </p>
+      )}
+
+      {job.error && (
+        <p
+          role="alert"
+          title={job.error}
+          className="mt-2 rounded-[7px] border border-rose-500/25 bg-rose-500/10 px-2.5 py-1.5 text-[11.5px] text-rose-200"
+        >
+          {job.error}
+        </p>
+      )}
+
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border)] pt-2.5">
+        <span className="x1t-num text-[11px] text-[var(--muted)]">
+          {job.retries > 0 ? t.retryCount(job.retries) : "FIFO"}
+        </span>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          {job.status === "done" && outputPath && (
+            <>
+              <button
+                type="button"
+                title={outputPath}
+                onClick={() => onOpenFolder(outputPath)}
+                className="x1t-t-surface x1t-press inline-flex h-8 items-center gap-1.5 rounded-[7px] border border-[var(--border)] bg-[var(--raised)] px-2.5 text-[11.5px] font-medium text-[var(--text)] hover:border-[#e5384f]/50"
+              >
+                <FolderOpen className="h-3.5 w-3.5 text-[#e5384f]" />
+                <span>{t.openFolder}</span>
+              </button>
+
+              {isSrt ? (
+                <button
+                  type="button"
+                  onClick={() => onEditSrt(job, outputPath)}
+                  className="x1t-t-surface x1t-press inline-flex h-8 items-center gap-1.5 rounded-[7px] border border-[var(--accent-dim-border)] bg-[var(--accent-dim)] px-2.5 text-[11.5px] font-medium text-[#ff6b7e] hover:opacity-90"
+                >
+                  <Captions className="h-3.5 w-3.5" />
+                  <span>{t.editBurn}</span>
+                </button>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => onCopyFile(job.id, outputPath)}
+                    className="x1t-t-surface x1t-press inline-flex h-8 items-center gap-1.5 rounded-[7px] border border-[var(--border)] bg-[var(--raised)] px-2.5 text-[11.5px] font-medium text-[var(--text2)] hover:border-[var(--border-strong)] hover:text-[var(--text)]"
+                  >
+                    {copied ? (
+                      <Check className="h-3.5 w-3.5 text-emerald-300" />
+                    ) : (
+                      <Copy className="h-3.5 w-3.5" />
+                    )}
+                    <span>{copied ? t.copied : t.copyFile}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => onCompare(job.input, outputPath)}
+                    className="x1t-t-surface x1t-press inline-flex h-8 items-center gap-1.5 rounded-[7px] border border-[var(--accent-dim-border)] bg-[var(--accent-dim)] px-2.5 text-[11.5px] font-medium text-[#ff6b7e] hover:opacity-90"
+                  >
+                    <SplitSquareHorizontal className="h-3.5 w-3.5" />
+                    <span>{t.compare}</span>
+                  </button>
+                </>
+              )}
+            </>
+          )}
+
+          {job.status === "failed" && (
+            <button
+              type="button"
+              onClick={() => void onRetry(job.id)}
+              className="x1t-t-surface x1t-press inline-flex h-8 items-center gap-1.5 rounded-[7px] border border-[var(--border)] bg-[var(--raised)] px-2.5 text-[11.5px] font-medium text-[var(--text)] hover:border-[var(--border-strong)]"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              <span>{t.retry}</span>
+            </button>
+          )}
+
+          {(job.status === "pending" ||
+            job.status === "running" ||
+            job.status === "paused") && (
+            <button
+              type="button"
+              onClick={() => void onCancel(job.id)}
+              className="x1t-t-surface x1t-press inline-flex h-8 items-center gap-1.5 rounded-[7px] border border-[var(--border)] bg-[var(--raised)] px-2.5 text-[11.5px] font-medium text-[var(--text2)] hover:border-rose-500/45 hover:text-rose-300"
+            >
+              <X className="h-3.5 w-3.5" />
+              <span>{t.cancel}</span>
+            </button>
+          )}
+        </div>
+      </div>
+    </li>
+  );
+});
 
 function ActivityWorkspaceInner({
   lang,
@@ -127,31 +307,56 @@ function ActivityWorkspaceInner({
     msg: string | null;
   } | null>(null);
 
-  const runningCount = jobs.filter((j) => j.status === "running").length;
-  const queuedCount = jobs.filter((j) => j.status === "pending" || j.status === "paused").length;
-  const doneCount = jobs.filter((j) => j.status === "done").length;
-
-  const handleOpenFolder = async (outputPath: string) => {
-    setActionErr(null);
-    try {
-      await revealFileInExplorer(outputPath);
-    } catch (err) {
-      setActionErr(err instanceof Error ? err.message : String(err));
+  const { runningCount, queuedCount, doneCount } = useMemo(() => {
+    let running = 0;
+    let queued = 0;
+    let done = 0;
+    for (const j of jobs) {
+      if (j.status === "running") running += 1;
+      else if (j.status === "pending" || j.status === "paused") queued += 1;
+      else if (j.status === "done") done += 1;
     }
-  };
+    return { runningCount: running, queuedCount: queued, doneCount: done };
+  }, [jobs]);
 
-  const handleCopyFile = async (jobId: string, outputPath: string) => {
+  const handleOpenFolder = useCallback((outputPath: string) => {
     setActionErr(null);
-    try {
-      await copyFileToClipboard(outputPath);
-      setCopiedJobId(jobId);
-      window.setTimeout(() => {
-        setCopiedJobId((prev) => (prev === jobId ? null : prev));
-      }, 1500);
-    } catch (err) {
+    revealFileInExplorer(outputPath).catch((err) => {
       setActionErr(err instanceof Error ? err.message : String(err));
-    }
-  };
+    });
+  }, []);
+
+  const handleCopyFile = useCallback((jobId: string, outputPath: string) => {
+    setActionErr(null);
+    copyFileToClipboard(outputPath)
+      .then(() => {
+        setCopiedJobId(jobId);
+        window.setTimeout(() => {
+          setCopiedJobId((prev) => (prev === jobId ? null : prev));
+        }, 1500);
+      })
+      .catch((err) => {
+        setActionErr(err instanceof Error ? err.message : String(err));
+      });
+  }, []);
+
+  const handleEditSrt = useCallback((job: BatchJob, outputPath: string) => {
+    setActionErr(null);
+    invoke<string>("read_srt_file", { path: outputPath })
+      .then((text) => {
+        setSrtEditor({
+          videoPath: job.input,
+          srtPath: outputPath,
+          fontName: job.kind?.kind === "subtitle" ? job.kind.config.font_name : "Noto Sans Thai",
+          text,
+          busy: false,
+          msg: null,
+        });
+      })
+      .catch((err) => {
+        setActionErr(err instanceof Error ? err.message : String(err));
+      });
+  }, []);
 
   return (
     <div className="mx-auto flex max-w-[1180px] flex-col gap-[var(--x1t-gap)] p-[var(--x1t-pad)] text-[var(--text)]">
@@ -235,191 +440,25 @@ function ActivityWorkspaceInner({
         </div>
       ) : (
         <ul className="space-y-2.5" role="list">
-          {jobs.map((job) => {
-            const pct =
-              job.status === "running" && activeProgress !== null
-                ? activeProgress
-                : job.progress;
-            const presetLabel = jobPresetBadge(job.kind);
-            const delta =
-              job.status === "done"
-                ? formatSizeDelta(job.input_size_bytes, job.output_size_bytes)
-                : null;
-            const outputPath = job.output ?? null;
-            const isSrt = Boolean(outputPath && outputPath.toLowerCase().endsWith(".srt"));
-
-            return (
-              <li
-                key={job.id}
-                className="rounded-[12px] border border-[var(--border)] bg-[var(--panel)] p-4"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex min-w-0 flex-1 items-center gap-2">
-                    <span
-                      title={job.input}
-                      className="x1t-t-sm min-w-0 truncate font-semibold text-[var(--text)]"
-                    >
-                      {queueBaseName(job.input)}
-                    </span>
-                    <span className="shrink-0 rounded-[6px] border border-[var(--border)] bg-[var(--raised)] px-2 py-0.5 text-[10.5px] font-semibold uppercase tracking-wide text-[var(--text2)]">
-                      {jobTypeBadge(job.kind)}
-                    </span>
-                    {presetLabel && (
-                      <span className="x1t-num shrink-0 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--muted)]">
-                        {presetLabel}
-                      </span>
-                    )}
-                  </div>
-
-                  <span
-                    className={`shrink-0 rounded-[6px] border px-2 py-0.5 text-[10.5px] font-semibold tracking-wide ${STATUS_STYLE[job.status]}`}
-                  >
-                    {STATUS_LABEL[job.status]}
-                  </span>
-                </div>
-
-                {(job.status === "running" || job.status === "paused" || job.status === "done") && (
-                  <div className="mt-3 flex items-center gap-3">
-                    <div className="h-2 flex-1 overflow-hidden rounded-full bg-[var(--raised)]">
-                      <div
-                        className={`h-full rounded-full transition-[width] duration-200 ease-out ${
-                          job.status === "done" ? "bg-emerald-400" : "bg-[#e5384f]"
-                        }`}
-                        style={{ width: `${Math.round(pct)}%` }}
-                      />
-                    </div>
-                    <span className="x1t-num w-10 text-right text-[12px] font-medium text-[var(--text2)]">
-                      {Math.round(pct)}%
-                    </span>
-                  </div>
-                )}
-
-                {delta && (
-                  <p className="x1t-num mt-2 text-[12px] font-medium text-emerald-300">{delta}</p>
-                )}
-
-                {job.status === "done" && outputPath && (
-                  <p
-                    title={outputPath}
-                    className="mt-1 truncate text-[11px] text-[var(--muted)]"
-                  >
-                    {outputPath}
-                  </p>
-                )}
-
-                {job.error && (
-                  <p
-                    role="alert"
-                    title={job.error}
-                    className="mt-2 rounded-[7px] border border-rose-500/25 bg-rose-500/10 px-2.5 py-1.5 text-[11.5px] text-rose-200"
-                  >
-                    {job.error}
-                  </p>
-                )}
-
-                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border)] pt-2.5">
-                  <span className="x1t-num text-[11px] text-[var(--muted)]">
-                    {job.retries > 0 ? t.retryCount(job.retries) : "FIFO"}
-                  </span>
-
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {job.status === "done" && outputPath && (
-                      <>
-                        <button
-                          type="button"
-                          title={outputPath}
-                          onClick={() => void handleOpenFolder(outputPath)}
-                          className="x1t-t-surface x1t-press inline-flex h-8 items-center gap-1.5 rounded-[7px] border border-[var(--border)] bg-[var(--raised)] px-2.5 text-[11.5px] font-medium text-[var(--text)] hover:border-[#e5384f]/50"
-                        >
-                          <FolderOpen className="h-3.5 w-3.5 text-[#e5384f]" />
-                          <span>{t.openFolder}</span>
-                        </button>
-
-                        {isSrt ? (
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              setActionErr(null);
-                              try {
-                                const text = await invoke<string>("read_srt_file", {
-                                  path: outputPath,
-                                });
-                                setSrtEditor({
-                                  videoPath: job.input,
-                                  srtPath: outputPath,
-                                  fontName:
-                                    job.kind?.kind === "subtitle"
-                                      ? job.kind.config.font_name
-                                      : "Noto Sans Thai",
-                                  text,
-                                  busy: false,
-                                  msg: null,
-                                });
-                              } catch (err) {
-                                setActionErr(err instanceof Error ? err.message : String(err));
-                              }
-                            }}
-                            className="x1t-t-surface x1t-press inline-flex h-8 items-center gap-1.5 rounded-[7px] border border-[var(--accent-dim-border)] bg-[var(--accent-dim)] px-2.5 text-[11.5px] font-medium text-[#ff6b7e] hover:opacity-90"
-                          >
-                            <Captions className="h-3.5 w-3.5" />
-                            <span>{t.editBurn}</span>
-                          </button>
-                        ) : (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => void handleCopyFile(job.id, outputPath)}
-                              className="x1t-t-surface x1t-press inline-flex h-8 items-center gap-1.5 rounded-[7px] border border-[var(--border)] bg-[var(--raised)] px-2.5 text-[11.5px] font-medium text-[var(--text2)] hover:border-[var(--border-strong)] hover:text-[var(--text)]"
-                            >
-                              {copiedJobId === job.id ? (
-                                <Check className="h-3.5 w-3.5 text-emerald-300" />
-                              ) : (
-                                <Copy className="h-3.5 w-3.5" />
-                              )}
-                              <span>{copiedJobId === job.id ? t.copied : t.copyFile}</span>
-                            </button>
-
-                            <button
-                              type="button"
-                              onClick={() => onCompare(job.input, outputPath)}
-                              className="x1t-t-surface x1t-press inline-flex h-8 items-center gap-1.5 rounded-[7px] border border-[var(--accent-dim-border)] bg-[var(--accent-dim)] px-2.5 text-[11.5px] font-medium text-[#ff6b7e] hover:opacity-90"
-                            >
-                              <SplitSquareHorizontal className="h-3.5 w-3.5" />
-                              <span>{t.compare}</span>
-                            </button>
-                          </>
-                        )}
-                      </>
-                    )}
-
-                    {job.status === "failed" && (
-                      <button
-                        type="button"
-                        onClick={() => onRetry(job.id)}
-                        className="x1t-t-surface x1t-press inline-flex h-8 items-center gap-1.5 rounded-[7px] border border-[var(--border)] bg-[var(--raised)] px-2.5 text-[11.5px] font-medium text-[var(--text)] hover:border-[var(--border-strong)]"
-                      >
-                        <RotateCcw className="h-3.5 w-3.5" />
-                        <span>{t.retry}</span>
-                      </button>
-                    )}
-
-                    {(job.status === "pending" ||
-                      job.status === "running" ||
-                      job.status === "paused") && (
-                      <button
-                        type="button"
-                        onClick={() => onCancel(job.id)}
-                        className="x1t-t-surface x1t-press inline-flex h-8 items-center gap-1.5 rounded-[7px] border border-[var(--border)] bg-[var(--raised)] px-2.5 text-[11.5px] font-medium text-[var(--text2)] hover:border-rose-500/45 hover:text-rose-300"
-                      >
-                        <X className="h-3.5 w-3.5" />
-                        <span>{t.cancel}</span>
-                      </button>
-                    )}
-                  </div>
-                </div>
-              </li>
-            );
-          })}
+          {jobs.map((job) => (
+            <ActivityJobCard
+              key={job.id}
+              job={job}
+              pct={
+                job.status === "running" && activeProgress !== null
+                  ? activeProgress
+                  : job.progress
+              }
+              copied={copiedJobId === job.id}
+              t={t}
+              onOpenFolder={handleOpenFolder}
+              onCopyFile={handleCopyFile}
+              onEditSrt={handleEditSrt}
+              onCompare={onCompare}
+              onRetry={onRetry}
+              onCancel={onCancel}
+            />
+          ))}
         </ul>
       )}
 

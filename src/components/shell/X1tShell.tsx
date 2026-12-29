@@ -254,6 +254,10 @@ export function X1tShell() {
   const updater = useAppUpdate();
   const { update, dismissed, dismiss, installing, progress, installError, installUpdate } = updater;
 
+  const handleCompare = useCallback((before: string, after: string) => {
+    setCompareTarget({ before, after });
+  }, []);
+
   const showToast = useCallback(
     (message: string, action?: { label: string; onClick: () => void }) => {
       setToast({ message, action });
@@ -1452,10 +1456,10 @@ export function X1tShell() {
                   jobs={batchQueue.jobs}
                   gpu={batchQueue.gpu}
                   activeProgress={batchQueue.activeProgress}
-                  onCancel={(id) => void batchQueue.cancel(id)}
-                  onRetry={(id) => void batchQueue.retry(id)}
-                  onClearDone={() => void batchQueue.clearDone()}
-                  onCompare={(before, after) => setCompareTarget({ before, after })}
+                  onCancel={batchQueue.cancel}
+                  onRetry={batchQueue.retry}
+                  onClearDone={batchQueue.clearDone}
+                  onCompare={handleCompare}
                 />
               </div>
             )}
