@@ -10,7 +10,7 @@ use tauri::AppHandle;
 
 const MAX_STDERR_TAIL_BYTES: usize = 64 * 1024;
 
-fn read_tail_bytes<R: Read>(mut reader: R, limit: usize) -> Vec<u8> {
+pub(crate) fn read_tail_bytes<R: Read>(mut reader: R, limit: usize) -> Vec<u8> {
     let mut tail: VecDeque<u8> = VecDeque::with_capacity(limit.min(8192));
     let mut chunk = [0u8; 4096];
     while let Ok(n) = reader.read(&mut chunk) {

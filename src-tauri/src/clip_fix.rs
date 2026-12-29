@@ -3,9 +3,10 @@ use crate::blur_tools::BlurJobManager;
 use crate::compress_tools::copy_file_to_clipboard;
 use crate::fps_tools::{self, shell_path};
 use crate::ud::CREATE_NO_WINDOW;
+use crate::video_tools::read_tail_bytes;
 use base64::Engine;
 use serde::{Deserialize, Serialize};
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -1123,22 +1124,30 @@ fn run_ffmpeg_throttled(p: &FfmpegProgressRun<'_>) -> Result<(), String> {
     let stderr_handle = child.stderr.take().map(|err| {
         std::thread::spawn(move || {
             let mut buf = String::new();
-            let reader = BufReader::new(err);
-            for line in reader.lines().map_while(Result::ok) {
+            let mut line = String::new();
+            let mut reader = BufReader::new(err);
+            while let Ok(n) = reader.read_line(&mut line) {
+                if n == 0 {
+                    break;
+                }
                 if buf.len() < 32 * 1024 {
                     buf.push_str(&line);
-                    buf.push('\n');
                 }
+                line.clear();
             }
             buf
         })
     });
 
     if let Some(stdout) = child.stdout.take() {
-        let reader = BufReader::new(stdout);
+        let mut reader = BufReader::new(stdout);
+        let mut line = String::new();
         let mut last_emit = Instant::now() - PROGRESS_THROTTLE;
         let mut last_pct = -1.0_f64;
-        for line in reader.lines().map_while(Result::ok) {
+        while let Ok(n) = reader.read_line(&mut line) {
+            if n == 0 {
+                break;
+            }
             if p.manager.is_cancelled() {
                 if let Some(ref j) = job {
                     j.terminate();
@@ -1170,6 +1179,7 @@ fn run_ffmpeg_throttled(p: &FfmpegProgressRun<'_>) -> Result<(), String> {
                     }
                 }
             }
+            line.clear();
         }
     }
 
@@ -1231,15 +1241,13 @@ fn run_gifski_managed(
 
     let stdout_handle = child.stdout.take().map(|mut s| {
         std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            let _ = s.read_to_end(&mut buf);
+            let _ = std::io::copy(&mut s, &mut std::io::sink());
         })
     });
-    let stderr_handle = child.stderr.take().map(|mut s| {
+    let stderr_handle = child.stderr.take().map(|s| {
         std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            let _ = s.read_to_end(&mut buf);
-            String::from_utf8_lossy(&buf).into_owned()
+            let bytes = read_tail_bytes(s, 32 * 1024);
+            String::from_utf8_lossy(&bytes).into_owned()
         })
     });
 
@@ -1311,11 +1319,10 @@ fn extract_png_via_temp(
         if let Some(ref j) = job {
             let _ = j.assign_pid(child.id());
         }
-        let stderr_handle = child.stderr.take().map(|mut s| {
+        let stderr_handle = child.stderr.take().map(|s| {
             std::thread::spawn(move || {
-                let mut buf = Vec::new();
-                let _ = s.read_to_end(&mut buf);
-                String::from_utf8_lossy(&buf).into_owned()
+                let bytes = read_tail_bytes(s, 32 * 1024);
+                String::from_utf8_lossy(&bytes).into_owned()
             })
         });
         let status = child
