@@ -59,7 +59,6 @@ import type { Lang } from "@/lib/theme";
 import appPkg from "../../../package.json";
 import { DragSplitter } from "./DragSplitter";
 import { ShellCommandPalette } from "./ShellCommandPalette";
-import { ShellSettingsDrawer } from "./ShellSettingsDrawer";
 import {
   DEFAULT_PANEL_PREFS,
   DEFAULT_UI_PREFS,
@@ -130,6 +129,10 @@ const FrameCompareModal = dynamic(
 );
 const HubSettingsView = dynamic(
   () => import("@/features/settings/SettingsView").then((m) => m.HubSettingsView),
+  { ssr: false }
+);
+const ShellSettingsDrawer = dynamic(
+  () => import("./ShellSettingsDrawer").then((m) => m.ShellSettingsDrawer),
   { ssr: false }
 );
 
@@ -1549,16 +1552,18 @@ export function X1tShell() {
         lang={lang}
       />
 
-      <ShellSettingsDrawer
-        open={uiSettingsOpen}
-        prefs={prefs}
-        onUpdatePref={updatePref}
-        onReplayStartup={replayStartup}
-        onResetPanels={resetPanelSizes}
-        onResetAll={resetAllPrefs}
-        onOpenHubSettings={() => setHubSettingsOpen(true)}
-        onClose={() => setUiSettingsOpen(false)}
-      />
+      {uiSettingsOpen && (
+        <ShellSettingsDrawer
+          open={uiSettingsOpen}
+          prefs={prefs}
+          onUpdatePref={updatePref}
+          onReplayStartup={replayStartup}
+          onResetPanels={resetPanelSizes}
+          onResetAll={resetAllPrefs}
+          onOpenHubSettings={() => setHubSettingsOpen(true)}
+          onClose={() => setUiSettingsOpen(false)}
+        />
+      )}
 
       {compareTarget && (
         <FrameCompareModal
