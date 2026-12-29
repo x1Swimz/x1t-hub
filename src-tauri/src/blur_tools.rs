@@ -1004,15 +1004,13 @@ fn parse_vspipe_progress(line: &str) -> Option<(u64, u64, f64)> {
 }
 
 fn read_cr_lf_lines<R: Read, F: FnMut(&str)>(reader: R, mut on_line: F) -> Vec<String> {
-    let mut tail_lines = Vec::new();
+    const MAX_PENDING_BYTES: usize = 16 * 1024;
+    let mut tail_lines = std::collections::VecDeque::with_capacity(40);
     let mut buf = [0u8; 4096];
     let mut pending = Vec::new();
     let mut reader = reader;
 
-    loop {
-        let Ok(n) = reader.read(&mut buf) else {
-            break;
-        };
+    while let Ok(n) = reader.read(&mut buf) {
         if n == 0 {
             break;
         }
@@ -1023,11 +1021,11 @@ fn read_cr_lf_lines<R: Read, F: FnMut(&str)>(reader: R, mut on_line: F) -> Vec<S
                     pending.clear();
                     on_line(&line);
                     if tail_lines.len() >= 40 {
-                        tail_lines.remove(0);
+                        tail_lines.pop_front();
                     }
-                    tail_lines.push(line);
+                    tail_lines.push_back(line);
                 }
-            } else {
+            } else if pending.len() < MAX_PENDING_BYTES {
                 pending.push(b);
             }
         }
@@ -1036,11 +1034,11 @@ fn read_cr_lf_lines<R: Read, F: FnMut(&str)>(reader: R, mut on_line: F) -> Vec<S
         let line = String::from_utf8_lossy(&pending).into_owned();
         on_line(&line);
         if tail_lines.len() >= 40 {
-            tail_lines.remove(0);
+            tail_lines.pop_front();
         }
-        tail_lines.push(line);
+        tail_lines.push_back(line);
     }
-    tail_lines
+    tail_lines.into_iter().collect()
 }
 
 fn emit_progress(
