@@ -1,6 +1,7 @@
 use crate::batch_queue::BatchQueueManager;
 use crate::blur_tools::BlurJobManager;
 use crate::fps_tools::{self, shell_path};
+use crate::subtitles::{finalize_partial_file, partial_output_path, RemovePartialOnDrop};
 use crate::ud::CREATE_NO_WINDOW;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -780,6 +781,9 @@ pub fn run_compress_job(
     let info = x1t_fps::probe_file(input, ff_dir.as_deref()).map_err(|e| e.to_string())?;
     let plan = calculate_compress_plan(&info, req)?;
     let output = resolve_output_path(req);
+    let partial = partial_output_path(&output, "compress");
+    queue.register_temp_path(job_id, partial.clone());
+    let _partial_guard = RemovePartialOnDrop(partial.clone());
     let input_label = req.input_path.clone();
 
     let max_retries = req.max_retries.unwrap_or(2);
@@ -839,7 +843,7 @@ pub fn run_compress_job(
                     palette.to_string_lossy().into_owned(),
                     "-lavfi".into(),
                     vf2,
-                    output.to_string_lossy().into_owned(),
+                    partial.to_string_lossy().into_owned(),
                 ]);
                 run_ffmpeg_with_progress(&FfmpegRunParams {
                     app,
@@ -855,7 +859,7 @@ pub fn run_compress_job(
             _ => match req.quality_mode {
                 QualityMode::FastGpu => {
                     let primary = pick_encoder(req.format, QualityMode::FastGpu);
-                    let args = build_fast_args(input, &output, req, &plan, primary, video_kbps);
+                    let args = build_fast_args(input, &partial, req, &plan, primary, video_kbps);
                     let res = run_ffmpeg_with_progress(&FfmpegRunParams {
                         app,
                         ffmpeg: &ff_paths.ffmpeg,
@@ -876,7 +880,7 @@ pub fn run_compress_job(
                             resolve_av1_cpu_encoder(&ff_paths.ffmpeg)
                         };
                         let fb_args =
-                            build_fast_args(input, &output, req, &plan, fallback, video_kbps);
+                            build_fast_args(input, &partial, req, &plan, fallback, video_kbps);
                         run_ffmpeg_with_progress(&FfmpegRunParams {
                             app,
                             ffmpeg: &ff_paths.ffmpeg,
@@ -906,7 +910,7 @@ pub fn run_compress_job(
                     };
                     let p1_args = build_2pass_args(&TwoPassArgsParams {
                         input,
-                        output: &output,
+                        output: &partial,
                         req,
                         plan: &plan,
                         encoder,
@@ -926,7 +930,7 @@ pub fn run_compress_job(
                     })?;
                     let p2_args = build_2pass_args(&TwoPassArgsParams {
                         input,
-                        output: &output,
+                        output: &partial,
                         req,
                         plan: &plan,
                         encoder,
@@ -948,7 +952,7 @@ pub fn run_compress_job(
             },
         }
 
-        let actual_bytes = std::fs::metadata(&output)
+        let actual_bytes = std::fs::metadata(&partial)
             .map_err(|e| format!("Failed to stat compressed output: {e}"))?
             .len();
 
@@ -964,6 +968,8 @@ pub fn run_compress_job(
         }
         video_kbps = next_kbps;
     }
+
+    finalize_partial_file(&partial, &output)?;
 
     if req.copy_to_clipboard {
         if let Err(err) = copy_file_to_clipboard(&output) {
