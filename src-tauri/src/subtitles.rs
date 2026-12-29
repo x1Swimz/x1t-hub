@@ -2,7 +2,7 @@ use crate::batch_queue::BatchQueueManager;
 use crate::blur_tools::BlurJobManager;
 use crate::fps_tools::{self, shell_path};
 use crate::ud::CREATE_NO_WINDOW;
-use crate::video_tools::run_ffmpeg_managed;
+use crate::video_tools::{read_tail_bytes, run_ffmpeg_managed};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -228,20 +228,33 @@ fn run_whisper_managed(
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
 
-    let child = cmd
+    let mut child = cmd
         .spawn()
         .map_err(|e| format!("Failed to spawn whisper binary: {e}"))?;
     let pid = child.id();
     manager.register_pid(pid);
-    let out = child.wait_with_output();
+    let stdout_handle = child.stdout.take().map(|mut s| {
+        std::thread::spawn(move || {
+            let _ = std::io::copy(&mut s, &mut std::io::sink());
+        })
+    });
+    let stderr_handle = child
+        .stderr
+        .take()
+        .map(|s| std::thread::spawn(move || read_tail_bytes(s, 16 * 1024)));
+    let status = child.wait();
     manager.unregister_pid(pid);
+    let _ = stdout_handle.and_then(|h| h.join().ok());
+    let stderr_bytes = stderr_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
 
-    let out = out.map_err(|e| format!("Whisper wait error: {e}"))?;
+    let status = status.map_err(|e| format!("Whisper wait error: {e}"))?;
     if manager.is_cancelled() {
         return Err("Cancelled".to_string());
     }
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
+    if !status.success() {
+        let stderr = String::from_utf8_lossy(&stderr_bytes);
         let tail = stderr.lines().rev().take(4).collect::<Vec<_>>().join(" | ");
         return Err(format!("Whisper failed: {tail}"));
     }
