@@ -7,6 +7,7 @@ use std::collections::VecDeque;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 use x1t_core::fps_types::VideoInfo;
 
@@ -14,6 +15,7 @@ use x1t_core::fps_types::VideoInfo;
 use std::os::windows::process::CommandExt;
 
 pub const COMPRESS_PROGRESS_EVENT: &str = "x1t:compress-progress";
+const PROGRESS_THROTTLE: Duration = Duration::from_millis(120);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -660,6 +662,7 @@ fn run_ffmpeg_with_progress(p: &FfmpegRunParams<'_>) -> Result<(), String> {
         let mut reader = BufReader::new(stdout);
         let mut line = String::new();
         let mut last_emit = -1.0_f64;
+        let mut last_emit_at: Option<Instant> = None;
         while let Ok(n) = reader.read_line(&mut line) {
             if n == 0 {
                 break;
@@ -669,8 +672,12 @@ fn run_ffmpeg_with_progress(p: &FfmpegRunParams<'_>) -> Result<(), String> {
                     if p.duration_sec > 0.0 {
                         let frac = (us / 1_000_000.0 / p.duration_sec).clamp(0.0, 1.0);
                         let pct = p.pct_start + frac * (p.pct_end - p.pct_start);
-                        if pct - last_emit >= 1.0 || pct >= p.pct_end {
+                        let now = Instant::now();
+                        let time_ok = last_emit_at
+                            .is_none_or(|t| now.saturating_duration_since(t) >= PROGRESS_THROTTLE);
+                        if (time_ok && pct - last_emit >= 0.5) || pct >= p.pct_end {
                             last_emit = pct;
+                            last_emit_at = Some(now);
                             let _ = p.app.emit(
                                 COMPRESS_PROGRESS_EVENT,
                                 ProgressPayload {
