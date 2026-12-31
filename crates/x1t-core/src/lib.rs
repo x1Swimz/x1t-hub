@@ -32,7 +32,7 @@ mod tests {
         let path = dir.join("settings.json");
 
         let mut s = FpsSettings::default();
-        assert_eq!(s.strategy, "x1t-haze");
+        assert_eq!(s.strategy, "zilem");
         assert_eq!(s.bitrate_target_mbps, 16);
 
         let mut patch = serde_json::Map::new();

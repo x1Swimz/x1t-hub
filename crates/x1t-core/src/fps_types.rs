@@ -10,8 +10,6 @@ pub const DEFAULT_PROFILE_ID: &str = "generic";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum HazeMode {
-    #[serde(rename = "direct")]
-    Direct,
     #[serde(rename = "nvenc")]
     Nvenc,
     #[default]
@@ -22,7 +20,6 @@ pub enum HazeMode {
 impl HazeMode {
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
-            "direct" => Some(Self::Direct),
             "nvenc" | "gpu" => Some(Self::Nvenc),
             "cpu-2pass" | "cpu" | "2pass" => Some(Self::Cpu2Pass),
             _ => None,
@@ -31,7 +28,6 @@ impl HazeMode {
 
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::Direct => "direct",
             Self::Nvenc => "nvenc",
             Self::Cpu2Pass => "cpu-2pass",
         }
@@ -39,10 +35,10 @@ impl HazeMode {
 }
 
 pub const VALID_STRATEGIES: &[&str] = &[
+    "zilem",
     "zilem-mobile",
     "x1t-haze",
     "zilem-v3",
-    "zilem",
     "tiktok-ts-remux",
     "tiktok-ts-1080",
     "tiktok-ts",

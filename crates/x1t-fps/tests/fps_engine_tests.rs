@@ -2,7 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use x1t_core::error::X1tError;
-use x1t_core::fps_types::{HazeMode, PatchRequest, VideoInfo};
+use x1t_core::fps_types::{PatchRequest, VideoInfo};
 use x1t_core::history::{load_history, record_job};
 use x1t_fps::bxd::{execute_bxd, execute_x1t_bxd, BxdConfig, SILENT_AAC_FRAME_COUNT};
 use x1t_fps::colr::{sanitize, ColorStatus};
@@ -12,13 +12,13 @@ use x1t_fps::mp4::{
 };
 use x1t_fps::patcher::{
     backup_existing_output, output_base_for, output_path_for, patch, render_filename_template,
-    run_haze_nvenc_with_fallback, undo_job, PassLogGuard, PatchEvent,
+    run_haze_nvenc_with_fallback, undo_job, PassLogGuard, PatchEvent, TrackedTempFile,
 };
 use x1t_fps::prober::probe_direct;
 use x1t_fps::profiles::evaluate_readiness;
 use x1t_fps::strategies::{
     build_ffmpeg_args, build_haze_direct_strip_ffmpeg_args, build_haze_nvenc_ffmpeg_args,
-    build_haze_pass_ffmpeg_args, get_strategy, haze_null_sink,
+    build_haze_pass_ffmpeg_args, get_strategy, haze_null_sink, ZILEM_ULTRA_VF,
 };
 use x1t_fps::v4::{execute_v4, patch_video_track_timescale, MethodV4Config};
 use x1t_fps::verifier::{
@@ -26,8 +26,11 @@ use x1t_fps::verifier::{
     verify_payload_integrity, verify_sample_tables_bytes,
 };
 use x1t_fps::zilem::{
-    build_haze, build_zeta_trailer, build_zilem, verify_haze_output, verify_zilem_output,
-    verify_zilem_tail_output, ZilemVariant, HAZE_TAG, PRODUCTION_TAG, REFERENCE_TAG,
+    build_haze, build_zeta_trailer, build_zilem, build_zilem_ultra, build_zilem_v2,
+    verify_haze_output, verify_zilem_output, verify_zilem_tail_output, verify_zilem_ultra_output,
+    verify_zilem_v2_output, ZilemVariant, HAZE_TAG, PRODUCTION_TAG, REFERENCE_TAG,
+    ZILEM_ULTRA_ALT_BTRT, ZILEM_ULTRA_DUP_SAMPLES, ZILEM_ULTRA_FTYP, ZILEM_ULTRA_TRAILER,
+    ZILEM_V2_SILENCE_TOTAL, ZILEM_V2_TAG,
 };
 
 struct TempDirGuard(PathBuf);
@@ -512,6 +515,139 @@ fn zilem_variants_match_and_verify() {
     assert!(String::from_utf8_lossy(&trailer[8..]).starts_with("ZETA_OPTIMIZED/3 "));
 }
 
+fn extract_video_too_raw(mp4_bytes: &[u8]) -> Option<Vec<u8>> {
+    let top = parse_raw_atoms(mp4_bytes, 0, None);
+    let moov = top.iter().find(|a| &a.typ == b"moov")?;
+    for atom in parse_raw_atoms(moov.payload(), 0, None) {
+        if &atom.typ != b"trak" {
+            continue;
+        }
+        let tc = parse_raw_atoms(atom.payload(), 0, None);
+        let Some(mdia) = tc.iter().find(|a| &a.typ == b"mdia") else {
+            continue;
+        };
+        let mc = parse_raw_atoms(mdia.payload(), 0, None);
+        let Some(hdlr) = mc.iter().find(|a| &a.typ == b"hdlr") else {
+            continue;
+        };
+        if hdlr.payload().len() < 12 || &hdlr.payload()[8..12] != b"vide" {
+            continue;
+        }
+        let udta = tc.iter().find(|a| &a.typ == b"udta")?;
+        let meta = parse_raw_atoms(udta.payload(), 0, None)
+            .into_iter()
+            .find(|a| &a.typ == b"meta")?;
+        let meta_body = meta.payload();
+        if meta_body.len() < 4 {
+            return None;
+        }
+        let ilst = parse_raw_atoms(&meta_body[4..], 0, None)
+            .into_iter()
+            .find(|a| &a.typ == b"ilst")?;
+        let ilst_body = ilst.payload();
+        let mut p = 0usize;
+        while p + 8 <= ilst_body.len() {
+            let sz = u32::from_be_bytes(ilst_body[p..p + 4].try_into().ok()?) as usize;
+            if sz < 8 || p + sz > ilst_body.len() {
+                break;
+            }
+            if &ilst_body[p + 4..p + 8] == b"\xa9too" {
+                let data = parse_raw_atoms(&ilst_body[p + 8..p + sz], 0, None)
+                    .into_iter()
+                    .find(|a| &a.typ == b"data")?;
+                let dp = data.payload();
+                return (dp.len() >= 8).then(|| dp[8..].to_vec());
+            }
+            p += sz;
+        }
+        return None;
+    }
+    None
+}
+
+#[test]
+fn zilem_v2_builds_single_mdat_3_audio_matching_reference() {
+    let dir = TempDirGuard::new("x1t_zilem_v2");
+
+    for &(name, faststart, force_co64) in &[
+        ("fast.mp4", true, false),
+        ("tail.mp4", false, false),
+        ("co64.mp4", true, true),
+    ] {
+        let src = dir.path().join(name);
+        let mut raw = build_synthetic_mp4_with_co64(faststart, force_co64);
+        // Inject non-empty compressorname into avc1 to confirm build_zilem_v2 clears it.
+        if let Some(pos) = raw.windows(4).position(|w| w == b"avc1") {
+            let comp_pos = pos + 4 + 42;
+            raw[comp_pos] = 9;
+            raw[comp_pos + 1..comp_pos + 10].copy_from_slice(b"TestCodec");
+        }
+        fs::write(&src, &raw).expect("write src");
+
+        let out = dir.path().join(format!("out_{name}"));
+        let stats = build_zilem_v2(&src, &out, ZILEM_V2_TAG, None, |_| {})
+            .unwrap_or_else(|e| panic!("build_zilem_v2({name}): {e}"));
+        assert!(stats.trailer.is_empty());
+        assert!(stats.new_track_id.is_some());
+        assert_eq!(stats.audio_samples_after, stats.audio_samples_before + 17);
+        assert_eq!(stats.audio_chunks_after, stats.audio_chunks_before + 17);
+        verify_zilem_v2_output(&src, &out, ZILEM_V2_TAG)
+            .unwrap_or_else(|e| panic!("verify_zilem_v2_output({name}): {e}"));
+
+        let bytes = fs::read(&out).expect("read out");
+        assert_eq!(
+            extract_video_too_raw(&bytes).as_deref(),
+            Some(ZILEM_V2_TAG),
+            "{name} video ©too tag must match raw bytes with no trailing NUL"
+        );
+        let top = parse_raw_atoms(&bytes, 0, None);
+        let types: Vec<&[u8]> = top.iter().map(|a| a.typ.as_slice()).collect();
+        if faststart {
+            assert_eq!(types, vec![b"ftyp", b"free", b"mdat", b"moov"]);
+        } else {
+            assert_eq!(types, vec![b"ftyp", b"mdat", b"moov"]);
+        }
+        let (off_ok, off_msg) = verify_offsets_bytes(&bytes);
+        assert!(off_ok, "{name} offsets invalid: {off_msg:?}");
+        let (tbl_ok, tbl_msg) = verify_sample_tables_bytes(&bytes);
+        assert!(tbl_ok, "{name} sample tables invalid: {tbl_msg:?}");
+        assert_eq!(ZILEM_V2_SILENCE_TOTAL, 18);
+    }
+
+    // Reject non-48 kHz and non-stereo audio cleanly instead of emitting broken audio.
+    for &(case_name, sample_rate, channels, asc, expected_substr) in &[
+        ("44k_stereo", 44_100u32, 2u16, [0x12u8, 0x10], "44100 Hz"),
+        ("48k_mono", 48_000u32, 1u16, [0x11u8, 0x88], "1 channel"),
+    ] {
+        let mut bad = build_synthetic_mp4(true);
+        let mp4a_pos = bad
+            .windows(4)
+            .position(|w| w == b"mp4a")
+            .expect("mp4a entry");
+        let body = mp4a_pos + 4;
+        bad[body + 16..body + 18].copy_from_slice(&channels.to_be_bytes());
+        bad[body + 24..body + 28].copy_from_slice(&(sample_rate << 16).to_be_bytes());
+        let asc_pos = bad
+            .windows(4)
+            .position(|w| w == [5u8, 2, 0x11, 0x90])
+            .expect("tag5 asc");
+        bad[asc_pos + 2..asc_pos + 4].copy_from_slice(&asc);
+
+        let bad_src = dir.path().join(format!("bad_{case_name}.mp4"));
+        let bad_out = dir.path().join(format!("bad_{case_name}_out.mp4"));
+        fs::write(&bad_src, &bad).expect("write bad audio src");
+
+        let err = build_zilem_v2(&bad_src, &bad_out, ZILEM_V2_TAG, None, |_| {})
+            .expect_err("build_zilem_v2 must reject non-48k stereo audio");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("AAC-LC 48 kHz stereo") && msg.contains(expected_substr),
+            "{case_name} unexpected error: {msg}"
+        );
+        assert!(!bad_out.exists(), "{case_name} must not leave output file");
+    }
+}
+
 #[test]
 fn zilem_supports_co64_sources() {
     let dir = TempDirGuard::new("x1t_zilem_co64");
@@ -698,35 +834,72 @@ fn haze_variant_builds_clean_faststart_and_strips_btrt() {
         }
     }
     fix_moov_sizes(&mut raw);
+    // Inject non-zero compressorname into avc1 (body offset 42..74) and non-1000 mvhd timescale
+    let avc_rel = raw[moov_start..]
+        .windows(4)
+        .position(|w| w == b"avc1")
+        .expect("avc1 sample entry");
+    let comp_pos = moov_start + avc_rel + 4 + 42;
+    raw[comp_pos] = 10;
+    raw[comp_pos + 1..comp_pos + 11].copy_from_slice(b"LavcTest00");
+    let mvhd_rel = raw[moov_start..]
+        .windows(4)
+        .position(|w| w == b"mvhd")
+        .expect("mvhd");
+    let mvhd_ts_pos = moov_start + mvhd_rel + 4 + 12;
+    raw[mvhd_ts_pos..mvhd_ts_pos + 4].copy_from_slice(&384_000u32.to_be_bytes());
+    let mvhd_dur_pos = moov_start + mvhd_rel + 4 + 16;
+    raw[mvhd_dur_pos..mvhd_dur_pos + 4].copy_from_slice(&(1024u32 * 384).to_be_bytes());
     fs::write(&src, &raw).expect("write src with btrt");
 
     let out = dir.path().join("out_haze.mp4");
     let stats = build_haze(&src, &out, HAZE_TAG, None, |_| {}).expect("build_haze");
     assert!(stats.trailer.is_empty());
     assert!(stats.new_track_id.is_some());
-    assert_eq!(stats.audio_chunks_after, stats.audio_chunks_before + 2);
+    assert_eq!(stats.audio_chunks_after, stats.audio_chunks_before + 17);
     assert_eq!(stats.audio_samples_after, stats.audio_samples_before + 17);
     verify_haze_output(&src, &out, HAZE_TAG).expect("verify_haze_output");
 
     let bytes = fs::read(&out).expect("read out_haze");
     let top = parse_raw_atoms(&bytes, 0, None);
     let types: Vec<&[u8]> = top.iter().map(|a| a.typ.as_slice()).collect();
-    assert_eq!(types, vec![b"ftyp", b"mdat", b"free", b"mdat", b"moov"]);
-    assert_eq!(top[3].size, 110);
-    assert!(bytes[top[4].start..].windows(4).any(|w| w == b"btrt"));
+    assert_eq!(types, vec![b"ftyp", b"moov", b"free", b"mdat"]);
+    assert_eq!(top[2].size, 8);
+    assert!(bytes[top[1].start..top[1].start + top[1].size]
+        .windows(4)
+        .any(|w| w == b"btrt"));
     let (off_ok, off_msg) = verify_offsets_bytes(&bytes);
     assert!(off_ok, "haze offsets invalid: {off_msg:?}");
     let (tbl_ok, tbl_msg) = verify_sample_tables_bytes(&bytes);
     assert!(tbl_ok, "haze sample tables invalid: {tbl_msg:?}");
 
-    // Verify exact container parity with build_zilem (V1) aside from the preset tag string
+    // Ensure X1T Zilem V1 remains unchanged (non-faststart dual-mdat)
     let zout = dir.path().join("out_zilem_cmp.mp4");
-    let zstats = build_zilem(&src, &zout, HAZE_TAG, ZilemVariant::V1, None, None, |_| {})
-        .expect("build_zilem parity");
-    assert_eq!(stats.output_size, zstats.output_size);
-    assert_eq!(stats.moov_size, zstats.moov_size);
-    assert_eq!(stats.new_track_id, zstats.new_track_id);
-    assert_eq!(bytes, fs::read(&zout).expect("read zout"));
+    let zstats = build_zilem(
+        &src,
+        &zout,
+        PRODUCTION_TAG,
+        ZilemVariant::V1,
+        None,
+        None,
+        |_| {},
+    )
+    .expect("build_zilem parity");
+    verify_zilem_output(&src, &zout, PRODUCTION_TAG, &zstats.trailer).expect("verify zilem v1");
+    let zbytes = fs::read(&zout).expect("read zout");
+    let ztop = parse_raw_atoms(&zbytes, 0, None);
+    let ztypes: Vec<&[u8]> = ztop.iter().map(|a| a.typ.as_slice()).collect();
+    assert_eq!(ztypes, vec![b"ftyp", b"mdat", b"free", b"mdat", b"moov"]);
+
+    // Verify build_haze also handles co64 sources cleanly
+    let src_co64 = dir.path().join("src_co64_haze.mp4");
+    fs::write(&src_co64, build_synthetic_mp4_with_co64(true, true)).expect("write co64 src");
+    let out_co64 = dir.path().join("out_co64_haze.mp4");
+    build_haze(&src_co64, &out_co64, HAZE_TAG, None, |_| {}).expect("build_haze co64");
+    verify_haze_output(&src_co64, &out_co64, HAZE_TAG).expect("verify_haze_output co64");
+    let cbytes = fs::read(&out_co64).expect("read co64 haze");
+    assert!(verify_offsets_bytes(&cbytes).0);
+    assert!(verify_sample_tables_bytes(&cbytes).0);
 
     // Verify 2-stage x1t-haze requires FFmpeg via patch(), while pure-Rust build_haze works above.
     let out2 = dir.path().join("src_btrt_haze.mp4");
@@ -745,17 +918,19 @@ fn haze_variant_builds_clean_faststart_and_strips_btrt() {
         "unexpected error: {err}"
     );
 
-    // Verify zilem direct container patch without FFmpeg (ZilemVariant::V1)
-    let mut zreq = PatchRequest::with_defaults(
+    // Default zilem strategy (Zilem ULTRA re-encode) requires FFmpeg.
+    let zreq_reencode = PatchRequest::with_defaults(
         src.clone(),
         dir.path().to_path_buf(),
         60_000,
         "zilem".into(),
     );
-    zreq.verify_after = true;
-    zreq.overwrite = true;
-    let zres = patch(&zreq, None, |_| {}, None, None).expect("zilem direct patch without ffmpeg");
-    assert!(zres.output.is_file());
+    let err_zr = patch(&zreq_reencode, None, |_| {}, None, None)
+        .expect_err("zilem ultra requires ffmpeg");
+    assert!(
+        err_zr.to_string().contains("requires FFmpeg"),
+        "unexpected error: {err_zr}"
+    );
 }
 
 #[test]
@@ -849,7 +1024,7 @@ fn haze_patches_interleaved_varying_size_audio_tail_in_place() {
     let out = dir.path().join("interleaved_haze.mp4");
     let stats = build_haze(&src, &out, HAZE_TAG, None, |_| {}).expect("build_haze");
     assert_eq!(stats.audio_chunks_before, 4);
-    assert_eq!(stats.audio_chunks_after, 6);
+    assert_eq!(stats.audio_chunks_after, 21);
     assert_eq!(stats.audio_samples_after, stats.audio_samples_before + 17);
     verify_haze_output(&src, &out, HAZE_TAG).expect("verify interleaved haze");
 
@@ -860,11 +1035,16 @@ fn haze_patches_interleaved_varying_size_audio_tail_in_place() {
     assert!(tbl_ok, "sample tables invalid: {tbl_msg:?}");
 
     let top = parse_raw_atoms(&out_bytes, 0, None);
-    let out_mdat = &out_bytes[top[1].start + top[1].header_size..top[1].start + top[1].size];
-    assert_eq!(out_mdat, mdat_payload.as_slice());
-    assert_eq!(top[3].typ, *b"mdat");
-    assert_eq!(top[3].size, 110);
-    assert_eq!(top[4].typ, *b"moov");
+    let types: Vec<&[u8]> = top.iter().map(|a| a.typ.as_slice()).collect();
+    assert_eq!(types, vec![b"ftyp", b"moov", b"free", b"mdat"]);
+    assert_eq!(top[2].size, 8);
+    let mdat_data = &out_bytes[top[3].start + top[3].header_size..top[3].start + top[3].size];
+    let clean_audio_len: usize = a_sizes.iter().map(|&s| s as usize).sum();
+    let silence_len = 17 * 6;
+    assert_eq!(
+        mdat_data.len(),
+        mdat_payload.len() + clean_audio_len + silence_len
+    );
 }
 
 #[test]
@@ -920,14 +1100,16 @@ fn haze_strategy_builds_2pass_abr_16617k_ffmpeg_args() {
         ("-vf", tv_vf),
         ("-c:v", "libx264"),
         ("-preset", "faster"),
-        ("-b:v", "16617k"),
+        ("-b:v", "8500k"),
+        ("-maxrate", "12000k"),
+        ("-bufsize", "17000k"),
         ("-pass", "1"),
         ("-passlogfile", passlog_s.as_str()),
         ("-profile:v", "high"),
         ("-level:v", "4.2"),
         ("-pix_fmt", "yuv420p"),
-        ("-g", "250"),
-        ("-keyint_min", "25"),
+        ("-g", "120"),
+        ("-keyint_min", "12"),
         ("-sc_threshold", "40"),
         ("-bf", "3"),
         ("-r", "60"),
@@ -942,7 +1124,7 @@ fn haze_strategy_builds_2pass_abr_16617k_ffmpeg_args() {
     }
     assert!(pass1.iter().any(|a| a == "-an"));
     assert_eq!(pass1.last().map(String::as_str), Some(haze_null_sink()));
-    for forbidden in ["-crf", "-maxrate", "-bufsize", "-af", "-tune", "-c:a"] {
+    for forbidden in ["-crf", "-af", "-tune", "-c:a"] {
         assert!(
             !pass1
                 .iter()
@@ -956,14 +1138,16 @@ fn haze_strategy_builds_2pass_abr_16617k_ffmpeg_args() {
         ("-vf", tv_vf),
         ("-c:v", "libx264"),
         ("-preset", "faster"),
-        ("-b:v", "16617k"),
+        ("-b:v", "8500k"),
+        ("-maxrate", "12000k"),
+        ("-bufsize", "17000k"),
         ("-pass", "2"),
         ("-passlogfile", passlog_s.as_str()),
         ("-profile:v", "high"),
         ("-level:v", "4.2"),
         ("-pix_fmt", "yuv420p"),
-        ("-g", "250"),
-        ("-keyint_min", "25"),
+        ("-g", "120"),
+        ("-keyint_min", "12"),
         ("-sc_threshold", "40"),
         ("-bf", "3"),
         ("-r", "60"),
@@ -981,7 +1165,7 @@ fn haze_strategy_builds_2pass_abr_16617k_ffmpeg_args() {
     ] {
         assert!(has_pair(&pass2, k, v), "missing {k} {v} in {pass2:?}");
     }
-    for forbidden in ["-crf", "-maxrate", "-bufsize", "-af", "-tune"] {
+    for forbidden in ["-crf", "-af", "-tune"] {
         assert!(
             !pass2
                 .iter()
@@ -1047,8 +1231,9 @@ fn haze_pass_log_guard_cleans_up_logs_on_drop_and_error() {
 #[test]
 fn zilem_strategy_builds_quality_x264_ffmpeg_args() {
     let zilem = get_strategy("zilem").expect("zilem strategy");
-    assert!(zilem.direct);
+    assert!(!zilem.direct);
     assert_eq!(zilem.label, "X1T Zilem");
+    assert_eq!(get_strategy("zilem-compact").expect("legacy alias").name, "zilem");
     assert!(get_strategy("zilem-mobile").expect("zilem-mobile").direct);
     assert!(get_strategy("zilem-v3").expect("zilem-v3").direct);
 
@@ -1089,29 +1274,32 @@ fn zilem_strategy_builds_quality_x264_ffmpeg_args() {
     let has_pair = |k: &str, v: &str| args.windows(2).any(|w| w[0] == k && w[1] == v);
     for (k, v) in [
         ("-c:v", "libx264"),
-        ("-preset", "fast"),
-        ("-crf", "18"),
+        ("-preset", "slow"),
+        ("-crf", "22"),
+        ("-maxrate", "2850k"),
+        ("-bufsize", "5700k"),
         ("-profile:v", "high"),
-        ("-level:v", "4.2"),
+        ("-level:v", "4.0"),
         ("-pix_fmt", "yuv420p"),
-        ("-g", "250"),
-        ("-bf", "3"),
+        ("-g", "120"),
+        ("-keyint_min", "10"),
+        ("-bf", "0"),
+        ("-refs", "3"),
+        ("-x264-params", "aq-mode=2:aq-strength=0.8"),
+        ("-bsf:v", "filter_units=remove_types=6"),
         ("-r", "60"),
         ("-fps_mode", "cfr"),
+        ("-vf", ZILEM_ULTRA_VF),
         ("-color_primaries", "bt709"),
         ("-color_trc", "bt709"),
         ("-colorspace", "bt709"),
         ("-color_range", "tv"),
-        ("-c:a", "aac"),
-        ("-b:a", "196k"),
-        ("-ar", "48000"),
-        ("-ac", "2"),
-        ("-af", "loudnorm=I=-14:TP=-1.4:LRA=10"),
+        ("-c:a", "copy"),
         ("-movflags", "+faststart"),
     ] {
         assert!(has_pair(k, v), "missing {k} {v} in {args:?}");
     }
-    for forbidden in ["-maxrate", "-bufsize", "-b:v", "-tune"] {
+    for forbidden in ["-b:v", "-tune", "-af"] {
         assert!(
             !args.iter().any(|a| a == forbidden),
             "unexpected {forbidden} in {args:?}"
@@ -1167,16 +1355,16 @@ fn haze_nvenc_args_include_gpu_encoder_and_color_tags() {
         ("-tune", "hq"),
         ("-rc", "vbr"),
         ("-multipass", "fullres"),
-        ("-b:v", "16617k"),
-        ("-maxrate", "26700k"),
-        ("-bufsize", "33234k"),
+        ("-b:v", "8500k"),
+        ("-maxrate", "12000k"),
+        ("-bufsize", "17000k"),
         ("-spatial-aq", "1"),
         ("-temporal-aq", "1"),
         ("-rc-lookahead", "32"),
         ("-profile:v", "high"),
         ("-level:v", "4.2"),
         ("-pix_fmt", "yuv420p"),
-        ("-g", "250"),
+        ("-g", "120"),
         ("-bf", "3"),
         ("-r", "60"),
         ("-fps_mode", "cfr"),
@@ -1207,51 +1395,6 @@ fn haze_nvenc_args_include_gpu_encoder_and_color_tags() {
     let no_audio = build_haze_nvenc_ffmpeg_args(&req, &info, out).expect("haze nvenc no audio");
     assert!(no_audio.iter().any(|a| a == "-an"));
     assert!(!no_audio.iter().any(|a| a == "-c:a"));
-}
-
-#[test]
-fn haze_direct_mode_runs_without_ffmpeg_and_rejects_non_h264() {
-    let dir = TempDirGuard::new("x1t_haze_direct");
-    let src_h264 = dir.path().join("src_h264.mp4");
-    let h264_bytes = build_synthetic_mp4(false);
-    fs::write(&src_h264, &h264_bytes).expect("write h264 src");
-
-    let mut req = PatchRequest::with_defaults(
-        src_h264.clone(),
-        dir.path().to_path_buf(),
-        60_000,
-        "x1t-haze".into(),
-    );
-    req.haze_mode = HazeMode::Direct;
-    req.verify_after = true;
-    req.overwrite = true;
-
-    let res = patch(&req, None, |_| {}, None, None).expect("haze direct without ffmpeg");
-    assert!(res.output.is_file());
-    verify_haze_output(&src_h264, &res.output, HAZE_TAG).expect("verify direct haze output");
-
-    // Mutate sample entry codec in stsd (inside moov, not ftyp brand) from avc1 to hvc1
-    let mut hevc_bytes = h264_bytes;
-    let moov_pos = hevc_bytes
-        .windows(4)
-        .position(|w| w == b"moov")
-        .expect("moov box");
-    let rel_avc = hevc_bytes[moov_pos..]
-        .windows(4)
-        .position(|w| w == b"avc1")
-        .expect("avc1 sample entry");
-    let avc_pos = moov_pos + rel_avc;
-    hevc_bytes[avc_pos..avc_pos + 4].copy_from_slice(b"hvc1");
-    let src_hevc = dir.path().join("src_hevc.mp4");
-    fs::write(&src_hevc, &hevc_bytes).expect("write hevc src");
-
-    req.src = src_hevc;
-    let err = patch(&req, None, |_| {}, None, None).expect_err("direct rejects non-h264");
-    let msg = err.to_string();
-    assert!(
-        msg.contains("Direct mode requires an H.264 source") && msg.contains("Re-encode"),
-        "unexpected error: {msg}"
-    );
 }
 
 #[test]
@@ -1353,4 +1496,472 @@ fn haze_nvenc_fallback_runs_cpu_on_error_but_not_on_cancel() {
     .expect_err("cancelled via flag");
     assert!(matches!(err, X1tError::Cancelled));
     assert!(!cpu_called);
+}
+
+fn build_synthetic_mp4_no_audio() -> Vec<u8> {
+    let ftyp = build_box(b"ftyp", b"isom\x00\x00\x02\x00isomiso2avc1mp41", false);
+    let v_samples = 30usize;
+    let v_sample_size = 64u32;
+    let mut mdat_payload = Vec::new();
+    for i in 0..v_samples {
+        mdat_payload.extend(std::iter::repeat_n(
+            (i as u8).wrapping_add(1),
+            v_sample_size as usize,
+        ));
+    }
+    let mdat = build_box(b"mdat", &mdat_payload, false);
+    let mdat_data_start = (ftyp.len() + 8) as u64;
+
+    let mut v_stbl = Vec::new();
+    v_stbl.extend_from_slice(&build_avc1_stsd(1080, 1920));
+    v_stbl.extend_from_slice(&build_stts(&[(v_samples as u32, 1000)]));
+    v_stbl.extend_from_slice(&build_stsc(&[(1, v_samples as u32, 1)]));
+    v_stbl.extend_from_slice(&build_stsz(&vec![v_sample_size; v_samples]));
+    v_stbl.extend_from_slice(&build_stco_or_co64(&[mdat_data_start], false));
+    let v_minf = build_box(b"minf", &build_box(b"stbl", &v_stbl, false), false);
+    let mut v_mdia_p = Vec::new();
+    v_mdia_p.extend_from_slice(&build_mdhd(30_000, 30_000));
+    v_mdia_p.extend_from_slice(&build_hdlr(b"vide"));
+    v_mdia_p.extend_from_slice(&v_minf);
+    let mut v_trak_p = Vec::new();
+    v_trak_p.extend_from_slice(&build_tkhd(1, 1000, 1080, 1920));
+    v_trak_p.extend_from_slice(&build_elst(1000, 0));
+    v_trak_p.extend_from_slice(&build_box(b"mdia", &v_mdia_p, false));
+    let mut moov_p = Vec::new();
+    moov_p.extend_from_slice(&build_mvhd(1000, 1000, 2));
+    moov_p.extend_from_slice(&build_box(b"trak", &v_trak_p, false));
+    let moov = build_box(b"moov", &moov_p, false);
+
+    let mut out = Vec::new();
+    out.extend_from_slice(&ftyp);
+    out.extend_from_slice(&mdat);
+    out.extend_from_slice(&moov);
+    out
+}
+
+#[test]
+fn zilem_ultra_builds_faststart_2_audio_matching_reference() {
+    let dir = TempDirGuard::new("x1t_zilem_ultra");
+    assert_eq!(ZILEM_ULTRA_DUP_SAMPLES, 47);
+
+    // Build custom synthetic MP4 with specified audio chunk widths and optional video/movie udta.
+    let make_custom_mp4 = |chunk_widths: &[u32], force_co64: bool| -> Vec<u8> {
+        let ftyp = build_box(b"ftyp", b"isom\x00\x00\x02\x00isomiso2avc1mp41", false);
+        let v_samples = 10usize;
+        let v_sz = 48u32;
+        let a_total: usize = chunk_widths.iter().map(|&w| w as usize).sum();
+        let a_sizes: Vec<u32> = (0..a_total).map(|i| 12 + (i % 7) as u32).collect();
+
+        let mut mdat_payload = Vec::new();
+        for i in 0..v_samples {
+            mdat_payload.extend(std::iter::repeat_n((i as u8).wrapping_add(1), v_sz as usize));
+        }
+        let mut a_rel_offsets = Vec::with_capacity(chunk_widths.len());
+        let mut si = 0usize;
+        for &w in chunk_widths {
+            a_rel_offsets.push(mdat_payload.len());
+            for _ in 0..w {
+                mdat_payload.extend(std::iter::repeat_n(
+                    (si as u8).wrapping_add(0x40),
+                    a_sizes[si] as usize,
+                ));
+                si += 1;
+            }
+        }
+        let mdat = build_box(b"mdat", &mdat_payload, false);
+
+        let make_moov = |v_off: u64, a_offs: &[u64]| -> Vec<u8> {
+            let mut v_stbl = Vec::new();
+            v_stbl.extend_from_slice(&build_avc1_stsd(1080, 1920));
+            v_stbl.extend_from_slice(&build_stts(&[(v_samples as u32, 1000)]));
+            v_stbl.extend_from_slice(&build_stsc(&[(1, v_samples as u32, 1)]));
+            v_stbl.extend_from_slice(&build_stsz(&vec![v_sz; v_samples]));
+            v_stbl.extend_from_slice(&build_stco_or_co64(&[v_off], force_co64));
+            let v_minf = build_box(b"minf", &build_box(b"stbl", &v_stbl, false), false);
+            let mut v_mdia_p = Vec::new();
+            v_mdia_p.extend_from_slice(&build_mdhd(30_000, (v_samples as u32) * 1000));
+            v_mdia_p.extend_from_slice(&build_hdlr(b"vide"));
+            v_mdia_p.extend_from_slice(&v_minf);
+            let v_udta = build_box(b"udta", b"\x00\x00\x00\x0cdataVIDE", false);
+            let mut v_trak_p = Vec::new();
+            v_trak_p.extend_from_slice(&build_tkhd(1, 1000, 1080, 1920));
+            v_trak_p.extend_from_slice(&build_elst(1000, 0));
+            v_trak_p.extend_from_slice(&build_box(b"mdia", &v_mdia_p, false));
+            v_trak_p.extend_from_slice(&v_udta);
+            let v_trak = build_box(b"trak", &v_trak_p, false);
+
+            let sc_runs: Vec<(u32, u32, u32)> = chunk_widths
+                .iter()
+                .enumerate()
+                .map(|(i, &w)| ((i + 1) as u32, w, 1))
+                .collect();
+            let mut a_stbl = Vec::new();
+            a_stbl.extend_from_slice(&build_mp4a_stsd());
+            a_stbl.extend_from_slice(&build_stts(&[(a_total as u32, 1024)]));
+            a_stbl.extend_from_slice(&build_stsc(&sc_runs));
+            a_stbl.extend_from_slice(&build_stsz(&a_sizes));
+            a_stbl.extend_from_slice(&build_stco_or_co64(a_offs, force_co64));
+            let a_minf = build_box(b"minf", &build_box(b"stbl", &a_stbl, false), false);
+            let mut a_mdia_p = Vec::new();
+            a_mdia_p.extend_from_slice(&build_mdhd(48_000, (a_total as u32) * 1024));
+            a_mdia_p.extend_from_slice(&build_hdlr(b"soun"));
+            a_mdia_p.extend_from_slice(&a_minf);
+            let mut a_trak_p = Vec::new();
+            a_trak_p.extend_from_slice(&build_tkhd(2, 1024, 0, 0));
+            a_trak_p.extend_from_slice(&build_elst(1024, 1024));
+            a_trak_p.extend_from_slice(&build_box(b"mdia", &a_mdia_p, false));
+            let a_trak = build_box(b"trak", &a_trak_p, false);
+
+            let udta = build_box(b"udta", b"\x00\x00\x00\x0cdataMOOV", false);
+            let mut moov_p = Vec::new();
+            moov_p.extend_from_slice(&build_mvhd(1000, 1024, 3));
+            moov_p.extend_from_slice(&v_trak);
+            moov_p.extend_from_slice(&a_trak);
+            moov_p.extend_from_slice(&udta);
+            build_box(b"moov", &moov_p, false)
+        };
+
+        let dummy_offs = vec![0u64; chunk_widths.len()];
+        let dummy = make_moov(0, &dummy_offs);
+        let base = (ftyp.len() + dummy.len() + 8) as u64;
+        let real_a_offs: Vec<u64> = a_rel_offsets.iter().map(|&r| base + r as u64).collect();
+        let moov = make_moov(base, &real_a_offs);
+        let mut out = Vec::new();
+        out.extend_from_slice(&ftyp);
+        out.extend_from_slice(&moov);
+        out.extend_from_slice(&mdat);
+        out
+    };
+
+    let cases = [
+        ("fast.mp4", build_synthetic_mp4_with_co64(true, false)),
+        ("tail.mp4", build_synthetic_mp4_with_co64(false, false)),
+        ("co64.mp4", build_synthetic_mp4_with_co64(true, true)),
+        ("multi_split.mp4", make_custom_mp4(&[20, 40, 20], false)),
+        ("short_12.mp4", make_custom_mp4(&[12], false)),
+    ];
+
+    for (name, mut raw) in cases {
+        if let Some(pos) = raw.windows(4).position(|w| w == b"avc1") {
+            let comp_pos = pos + 4 + 42;
+            raw[comp_pos] = 9;
+            raw[comp_pos + 1..comp_pos + 10].copy_from_slice(b"TestCodec");
+        }
+        let src = dir.path().join(name);
+        let out = dir.path().join(format!("out_{name}"));
+        fs::write(&src, &raw).expect("write src");
+
+        let stats = build_zilem_ultra(&src, &out, ZILEM_ULTRA_TRAILER, false, None, |_| {})
+            .unwrap_or_else(|e| panic!("build_zilem_ultra({name}): {e}"));
+        assert_eq!(stats.trailer, ZILEM_ULTRA_TRAILER);
+        assert!(stats.new_track_id.is_some());
+        assert_eq!(stats.audio_samples_after, stats.audio_samples_before);
+        verify_zilem_ultra_output(&src, &out, ZILEM_ULTRA_TRAILER, false)
+            .unwrap_or_else(|e| panic!("verify_zilem_ultra_output({name}): {e}"));
+
+        let bytes = fs::read(&out).expect("read out");
+        let top = parse_raw_atoms(&bytes, 0, None);
+        let types: Vec<&[u8]> = top.iter().map(|a| a.typ.as_slice()).collect();
+        assert_eq!(types, vec![b"ftyp", b"moov", b"mdat", b"free"], "{name}");
+        assert_eq!(&bytes[..ZILEM_ULTRA_FTYP.len()], &ZILEM_ULTRA_FTYP, "{name} ftyp");
+        assert!(extract_video_too_raw(&bytes).is_none(), "{name} no video udta");
+        assert!(!bytes.windows(4).any(|w| w == b"sgpd" || w == b"sbgp"), "{name} no sgpd/sbgp");
+        assert!(!bytes.windows(4).any(|w| w == b"pasp"), "{name} no pasp");
+        assert_eq!(
+            bytes.windows(ZILEM_ULTRA_ALT_BTRT.len()).filter(|w| *w == ZILEM_ULTRA_ALT_BTRT).count(),
+            1,
+            "{name} exact single alt btrt"
+        );
+        assert!(
+            bytes.windows(4).any(|w| w == 0x0001_f6f3u32.to_be_bytes()),
+            "{name} esds alt bitrate 0x0001f6f3"
+        );
+        // Video chunk 1 stays at mdat data start (right after ftyp + moov + 8-byte mdat hdr).
+        let mdat_atom = top.iter().find(|a| &a.typ == b"mdat").expect("mdat atom");
+        let mdat_data_start = (mdat_atom.start + 8) as u32;
+        let moov_atom = top.iter().find(|a| &a.typ == b"moov").expect("moov atom");
+        let moov_slice = &bytes[moov_atom.start..moov_atom.start + moov_atom.size];
+        let v_co_pos = moov_slice
+            .windows(4)
+            .position(|w| w == b"stco" || w == b"co64")
+            .expect("video chunk offset box");
+        let first_v_off = if &moov_slice[v_co_pos..v_co_pos + 4] == b"stco" {
+            u32::from_be_bytes(moov_slice[v_co_pos + 12..v_co_pos + 16].try_into().unwrap())
+        } else {
+            u64::from_be_bytes(moov_slice[v_co_pos + 12..v_co_pos + 20].try_into().unwrap()) as u32
+        };
+        assert_eq!(first_v_off, mdat_data_start, "{name} video[0] at mdat start");
+        assert!(verify_offsets_bytes(&bytes).0, "{name} offsets");
+        assert!(verify_sample_tables_bytes(&bytes).0, "{name} tables");
+    }
+
+    // Audio-less input: allowed when allow_no_audio=true, rejected when false.
+    let no_aud_src = dir.path().join("no_audio.mp4");
+    fs::write(&no_aud_src, build_synthetic_mp4_no_audio()).expect("write no_audio");
+    let no_aud_out = dir.path().join("out_no_audio.mp4");
+    let err_no_aud = build_zilem_ultra(&no_aud_src, &no_aud_out, ZILEM_ULTRA_TRAILER, false, None, |_| {})
+        .expect_err("allow_no_audio=false must reject");
+    assert!(err_no_aud.to_string().contains("no audio track"));
+    assert!(!no_aud_out.exists());
+
+    let stats_na = build_zilem_ultra(&no_aud_src, &no_aud_out, ZILEM_ULTRA_TRAILER, true, None, |_| {})
+        .expect("allow_no_audio=true ok");
+    assert!(stats_na.new_track_id.is_none());
+    assert_eq!(stats_na.audio_samples_after, 0);
+    verify_zilem_ultra_output(&no_aud_src, &no_aud_out, ZILEM_ULTRA_TRAILER, true)
+        .expect("verify audio-less ultra");
+
+    // Reject non-48 kHz and non-stereo audio cleanly.
+    for &(case_name, sample_rate, channels, asc, expected_substr) in &[
+        ("44k_stereo", 44_100u32, 2u16, [0x12u8, 0x10], "44100 Hz"),
+        ("48k_mono", 48_000u32, 1u16, [0x11u8, 0x88], "1 channel"),
+    ] {
+        let mut bad = build_synthetic_mp4(true);
+        let mp4a_pos = bad.windows(4).position(|w| w == b"mp4a").expect("mp4a entry");
+        let body = mp4a_pos + 4;
+        bad[body + 16..body + 18].copy_from_slice(&channels.to_be_bytes());
+        bad[body + 24..body + 28].copy_from_slice(&(sample_rate << 16).to_be_bytes());
+        let asc_pos = bad
+            .windows(4)
+            .position(|w| w == [5u8, 2, 0x11, 0x90])
+            .expect("tag5 asc");
+        bad[asc_pos + 2..asc_pos + 4].copy_from_slice(&asc);
+
+        let bad_src = dir.path().join(format!("bad_{case_name}.mp4"));
+        let bad_out = dir.path().join(format!("bad_{case_name}_out.mp4"));
+        fs::write(&bad_src, &bad).expect("write bad audio src");
+        let err = build_zilem_ultra(&bad_src, &bad_out, ZILEM_ULTRA_TRAILER, false, None, |_| {})
+            .expect_err("must reject non-48k stereo audio");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("AAC-LC 48 kHz stereo") && msg.contains(expected_substr),
+            "{case_name} unexpected error: {msg}"
+        );
+        assert!(!bad_out.exists());
+    }
+}
+
+#[test]
+fn zilem_ultra_strategy_builds_ffmpeg_args_and_alias() {
+    let strat = get_strategy("zilem").expect("zilem strategy");
+    assert!(!strat.direct);
+    assert_eq!(strat.label, "X1T Zilem");
+    assert_eq!(get_strategy("zilem-compact").expect("alias").name, "zilem");
+
+    let req = PatchRequest::with_defaults(
+        PathBuf::from("input.mp4"),
+        PathBuf::from("out"),
+        60_000,
+        "zilem".into(),
+    );
+    let out = Path::new("out/ultra-enc.mp4");
+    let mut info = VideoInfo {
+        path: PathBuf::from("input.mp4"),
+        codec: "h264".into(),
+        width: 1080,
+        height: 1920,
+        avg_fps: 60.0,
+        r_fps: 60.0,
+        duration_s: 59.0,
+        timescale: 60_000,
+        nb_frames: Some(3540),
+        has_audio: true,
+        stream_count: 2,
+        audio_codec: Some("aac".into()),
+        bit_rate: Some(2_055_000),
+        audio_sample_rate: Some(48_000),
+        audio_channels: Some(2),
+        format_name: Some("mov,mp4,m4a,3gp,3g2,mj2".into()),
+        color_primaries: Some("bt709".into()),
+        color_transfer: Some("bt709".into()),
+        color_space: Some("bt709".into()),
+        color_range: Some("tv".into()),
+        pix_fmt: Some("yuv420p".into()),
+        file_size_bytes: Some(17_305_746),
+    };
+
+    let args = build_ffmpeg_args(strat, &req, &info, out).expect("zilem args");
+    let has_pair =
+        |list: &[String], k: &str, v: &str| list.windows(2).any(|w| w[0] == k && w[1] == v);
+    for (k, v) in [
+        ("-map", "0:v:0"),
+        ("-map", "0:a:0?"),
+        ("-c:v", "libx264"),
+        ("-preset", "slow"),
+        ("-crf", "22"),
+        ("-maxrate", "2850k"),
+        ("-bufsize", "5700k"),
+        ("-pix_fmt", "yuv420p"),
+        ("-profile:v", "high"),
+        ("-level:v", "4.0"),
+        ("-g", "120"),
+        ("-keyint_min", "10"),
+        ("-bf", "0"),
+        ("-refs", "3"),
+        ("-x264-params", "aq-mode=2:aq-strength=0.8"),
+        ("-bsf:v", "filter_units=remove_types=6"),
+        ("-r", "60"),
+        ("-fps_mode", "cfr"),
+        ("-vf", ZILEM_ULTRA_VF),
+        ("-color_primaries", "bt709"),
+        ("-color_trc", "bt709"),
+        ("-colorspace", "bt709"),
+        ("-color_range", "tv"),
+        ("-c:a", "copy"),
+        ("-movflags", "+faststart"),
+        ("-f", "mp4"),
+    ] {
+        assert!(has_pair(&args, k, v), "missing {k} {v} in {args:?}");
+    }
+    assert!(!args.iter().any(|a| a == "-b:v" || a == "-af" || a.contains("loudnorm")));
+    assert_eq!(args.iter().filter(|a| a.as_str() == "0:a:0?").count(), 1);
+    let vf_idx = args.iter().position(|a| a == "-vf").expect("-vf index");
+    let cp_idx = args
+        .iter()
+        .position(|a| a == "-color_primaries")
+        .expect("-color_primaries index");
+    assert!(vf_idx < cp_idx, "-vf must appear before -color_primaries");
+    assert_eq!(
+        ZILEM_ULTRA_VF,
+        "scale=trunc(iw/2)*2:trunc(ih/2)*2:in_range=auto:out_range=tv:out_color_matrix=bt709,setsar=1"
+    );
+
+    // Non-AAC / 44.1 kHz / mono sources fall back to AAC 192k 48 kHz stereo.
+    for (codec, sr, ch) in [
+        ("opus", 48_000, 2),
+        ("aac", 44_100, 2),
+        ("aac", 48_000, 1),
+    ] {
+        let mut fb = info.clone();
+        fb.audio_codec = Some(codec.into());
+        fb.audio_sample_rate = Some(sr);
+        fb.audio_channels = Some(ch);
+        let fb_args = build_ffmpeg_args(strat, &req, &fb, out).expect("fallback args");
+        for (k, v) in [
+            ("-c:a", "aac"),
+            ("-b:a", "192k"),
+            ("-ar", "48000"),
+            ("-ac", "2"),
+        ] {
+            assert!(has_pair(&fb_args, k, v), "{codec}/{sr}/{ch} missing {k} {v}");
+        }
+        assert!(!fb_args.iter().any(|a| a == "-af" || a.contains("loudnorm")));
+    }
+
+    // Non-60fps source preserves source fps instead of forcing -r 60.
+    info.avg_fps = 30.0;
+    info.r_fps = 30.0;
+    let args_30 = build_ffmpeg_args(strat, &req, &info, out).expect("zilem 30fps");
+    assert!(!args_30.iter().any(|a| a == "-r"));
+    assert!(has_pair(&args_30, "-fps_mode", "cfr"));
+    assert!(has_pair(&args_30, "-vf", ZILEM_ULTRA_VF));
+
+    // No-audio source emits -an and omits audio codec/filter flags.
+    info.has_audio = false;
+    let no_audio = build_ffmpeg_args(strat, &req, &info, out).expect("zilem no audio");
+    assert!(no_audio.iter().any(|a| a == "-an"));
+    assert!(!no_audio.iter().any(|a| a == "-c:a" || a == "-af"));
+    assert!(has_pair(&no_audio, "-vf", ZILEM_ULTRA_VF));
+}
+
+#[test]
+fn zilem_requires_ffmpeg_even_without_audio() {
+    let dir = TempDirGuard::new("x1t_zilem_ultra_req");
+    let no_aud_src = dir.path().join("no_audio.mp4");
+    fs::write(&no_aud_src, build_synthetic_mp4_no_audio()).expect("write no_audio");
+    let mut req = PatchRequest::with_defaults(
+        no_aud_src,
+        dir.path().to_path_buf(),
+        60_000,
+        "zilem".into(),
+    );
+    req.verify_after = true;
+    req.overwrite = true;
+    assert_eq!(output_base_for(&req), dir.path().join("no_audio_X1T.mp4"));
+    let err = patch(&req, None, |_| {}, None, None).expect_err("requires ffmpeg");
+    assert!(
+        err.to_string().contains("requires FFmpeg"),
+        "unexpected error: {err}"
+    );
+}
+
+#[test]
+fn zilem_ultra_stage1_temp_cleaned_and_untracked_on_stage2_failure_and_cancel() {
+    use std::cell::RefCell;
+    let dir = TempDirGuard::new("x1t_zilem_ultra_tmp");
+
+    // 1) Stage 2 error (corrupt intermediate MP4) -> guard deletes encoded_tmp and calls hook(false).
+    let enc_err = dir.path().join("stage1_err.zilem-ultra-enc.mp4");
+    let out_err = dir.path().join("out_err.mp4");
+    let events: RefCell<Vec<(PathBuf, bool)>> = RefCell::new(Vec::new());
+    {
+        let hook = |p: &Path, created: bool| events.borrow_mut().push((p.to_path_buf(), created));
+        let guard = TrackedTempFile::new(enc_err.clone(), Some(&hook));
+        fs::write(guard.path(), b"not a valid mp4").expect("write corrupt stage1");
+        let res = build_zilem_ultra(guard.path(), &out_err, ZILEM_ULTRA_TRAILER, true, None, |_| {});
+        assert!(res.is_err(), "expected stage 2 error on corrupt mp4");
+    }
+    assert!(!enc_err.exists(), "stage1 temp must be deleted on error");
+    assert!(!out_err.exists(), "partial stage2 output must not remain");
+    assert_eq!(
+        *events.borrow(),
+        vec![(enc_err.clone(), true), (enc_err, false)]
+    );
+
+    // 2) Cancel during Stage 2 -> guard deletes encoded_tmp and calls hook(false).
+    let enc_cancel = dir.path().join("stage1_cancel.zilem-compact-enc.mp4");
+    let out_cancel = dir.path().join("out_cancel.mp4");
+    events.borrow_mut().clear();
+    {
+        let hook = |p: &Path, created: bool| events.borrow_mut().push((p.to_path_buf(), created));
+        let guard = TrackedTempFile::new(enc_cancel.clone(), Some(&hook));
+        fs::write(guard.path(), build_synthetic_mp4(true)).expect("write valid stage1");
+        let cancel = AtomicBool::new(true);
+        let res = build_zilem_ultra(
+            guard.path(),
+            &out_cancel,
+            ZILEM_ULTRA_TRAILER,
+            true,
+            Some(&cancel),
+            |_| {},
+        );
+        assert!(matches!(res, Err(X1tError::Cancelled)));
+    }
+    assert!(
+        !enc_cancel.exists(),
+        "stage1 temp must be deleted on cancel"
+    );
+    assert!(
+        !out_cancel.exists(),
+        "partial stage2 output must not remain on cancel"
+    );
+    assert_eq!(
+        *events.borrow(),
+        vec![(enc_cancel.clone(), true), (enc_cancel, false)]
+    );
+
+    // 3) Success -> output kept, stage1 temp deleted and untracked.
+    let enc_ok = dir.path().join("stage1_ok.zilem-compact-enc.mp4");
+    let out_ok = dir.path().join("out_ok.mp4");
+    events.borrow_mut().clear();
+    {
+        let hook = |p: &Path, created: bool| events.borrow_mut().push((p.to_path_buf(), created));
+        let guard = TrackedTempFile::new(enc_ok.clone(), Some(&hook));
+        fs::write(guard.path(), build_synthetic_mp4(true)).expect("write valid stage1");
+        build_zilem_ultra(
+            guard.path(),
+            &out_ok,
+            ZILEM_ULTRA_TRAILER,
+            true,
+            None,
+            |_| {},
+        )
+        .expect("stage2 ok");
+    }
+    assert!(!enc_ok.exists(), "stage1 temp must be deleted on success");
+    assert!(out_ok.is_file(), "final output must exist on success");
+    assert_eq!(
+        *events.borrow(),
+        vec![(enc_ok.clone(), true), (enc_ok, false)]
+    );
 }

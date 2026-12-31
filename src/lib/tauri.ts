@@ -1,4 +1,4 @@
-export type HazeMode = "direct" | "nvenc" | "cpu-2pass";
+export type HazeMode = "nvenc" | "cpu-2pass";
 
 type DragDropPayload = { type: string; paths?: string[] };
 

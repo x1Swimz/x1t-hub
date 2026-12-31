@@ -520,7 +520,7 @@ fn run_fps_patch(args: PatchArgs, settings: &FpsSettings) -> Result<i32> {
     let active_strategy = get_strategy(&strategy_name)?;
     let haze_mode = x1t_core::fps_types::HazeMode::parse(&args.haze_mode).ok_or_else(|| {
         x1t_core::X1tError::Usage(format!(
-            "invalid --haze-mode '{}'; expected direct, nvenc, or cpu-2pass",
+            "invalid --haze-mode '{}'; expected nvenc or cpu-2pass",
             args.haze_mode
         ))
     })?;

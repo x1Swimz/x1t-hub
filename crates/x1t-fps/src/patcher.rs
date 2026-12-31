@@ -26,14 +26,16 @@ use crate::preflight::{
 use crate::prober::{parse_probe, probe};
 use crate::profiles::get_profile;
 use crate::strategies::{
-    build_ffmpeg_args, build_haze_direct_strip_ffmpeg_args, build_haze_nvenc_ffmpeg_args,
-    build_haze_pass_ffmpeg_args, get_strategy, HAZE_VIDEO_BITRATE,
+    build_ffmpeg_args, build_haze_nvenc_ffmpeg_args, build_haze_pass_ffmpeg_args,
+    build_zilem_ultra_ffmpeg_args, get_strategy, HAZE_VIDEO_BITRATE, ZILEM_ULTRA_CRF,
+    ZILEM_ULTRA_MAXRATE, ZILEM_ULTRA_PRESET,
 };
 use crate::v4::{execute_v4, patch_video_track_timescale, MethodV4Config};
 use crate::verifier::{verify, verify_payload_integrity};
 use crate::zilem::{
-    build_haze, build_zilem, verify_haze_output, verify_zilem_output, verify_zilem_tail_output,
-    ZilemEvent, ZilemVariant, HAZE_TAG, PRODUCTION_TAG, REFERENCE_TAG,
+    build_haze, build_zilem, build_zilem_ultra, verify_haze_output, verify_zilem_output,
+    verify_zilem_tail_output, verify_zilem_ultra_output, ZilemEvent, ZilemVariant, HAZE_TAG,
+    PRODUCTION_TAG, REFERENCE_TAG, ZILEM_ULTRA_TRAILER,
 };
 
 pub const SUPPORTED_PATCH_EXTENSIONS: &[&str] = &["mp4", "mov", "m4v"];
@@ -138,7 +140,12 @@ pub fn platform_export_template(template: &str) -> String {
 pub fn output_base_for(req: &PatchRequest) -> PathBuf {
     let is_zilem = matches!(
         req.strategy.as_str(),
-        "zilem" | "zilem-v3" | "zilem-mobile" | "x1t-zilem" | "x1t-zilem-v3" | "x1t-zilem-mobile"
+        "zilem"
+            | "zilem-v3"
+            | "zilem-mobile"
+            | "x1t-zilem"
+            | "x1t-zilem-v3"
+            | "x1t-zilem-mobile"
     );
     let is_haze = matches!(req.strategy.as_str(), "x1t-haze" | "haze");
     let is_x1t = !is_haze && (req.strategy.starts_with("bxd-") || req.strategy.starts_with("x1t-"));
@@ -613,6 +620,34 @@ impl Drop for RemoveOnDrop {
     }
 }
 
+/// Removes an intermediate temp file on drop and notifies `on_temp(path, false)`.
+pub struct TrackedTempFile<'a> {
+    path: PathBuf,
+    on_temp: Option<TempFileHook<'a>>,
+}
+
+impl<'a> TrackedTempFile<'a> {
+    pub fn new(path: PathBuf, on_temp: Option<TempFileHook<'a>>) -> Self {
+        if let Some(hook) = on_temp {
+            hook(&path, true);
+        }
+        Self { path, on_temp }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for TrackedTempFile<'_> {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+        if let Some(hook) = self.on_temp {
+            hook(&self.path, false);
+        }
+    }
+}
+
 /// Same as [`patch`], invoking `on_temp(tmp_path, true)` before writing and
 /// `on_temp(tmp_path, false)` after rename/cleanup so callers can track temp files.
 pub fn patch_with_temp_hook<FEmit>(
@@ -639,9 +674,9 @@ where
     let strategy = get_strategy(&req.strategy)?;
     let is_ts = strategy.name.starts_with("tiktok-ts");
     let is_zilem = strategy.name.starts_with("zilem");
+    let is_zilem_ultra = strategy.name == "zilem";
     let is_haze = strategy.name == "x1t-haze";
-    let haze_direct = is_haze && req.haze_mode == HazeMode::Direct;
-    if !strategy.direct && !haze_direct && paths.is_none() {
+    if (!strategy.direct || is_zilem_ultra) && paths.is_none() {
         return Err(X1tError::FileOrPatch(format!(
             "Strategy '{}' requires FFmpeg executable, but FFmpeg is not configured.",
             strategy.label
@@ -679,20 +714,13 @@ where
             strategy.label
         )));
     }
-    if is_zilem && !is_supported_direct_codec(&before.codec) {
+    if is_zilem && !is_zilem_ultra && !is_supported_direct_codec(&before.codec) {
         return Err(X1tError::FileOrPatch(format!(
             "{} requires an H.264, H.265 (HEVC), or AV1 source; found '{}'.",
             strategy.label, before.codec
         )));
     }
-    if haze_direct && !before.codec.eq_ignore_ascii_case("h264") {
-        return Err(X1tError::FileOrPatch(format!(
-            "X1T Haze Direct mode requires an H.264 source; found '{}'. \
-             Switch X1T Haze to Re-encode (GPU NVENC or CPU x264 2-pass).",
-            before.codec
-        )));
-    }
-    if (is_zilem || is_haze) && !before.has_audio {
+    if ((is_zilem && !is_zilem_ultra) || is_haze) && !before.has_audio {
         return Err(X1tError::FileOrPatch(format!(
             "{} requires an audio track (AAC-LC 48 kHz stereo).",
             strategy.label
@@ -879,83 +907,9 @@ where
         let is_zilem_tail = strategy.name == "zilem-mobile";
 
         let mut _haze_enc_guard: Option<RemoveOnDrop> = None;
+        let mut _zilem_ultra_enc_guard: Option<TrackedTempFile<'_>> = None;
         if is_haze {
-            if haze_direct {
-                let mut patch_base = 0.0;
-                let mut patch_span = 1.0;
-                if let Some(ff) = paths {
-                    let direct_tmp = tmp.with_extension("haze-direct.mp4");
-                    if let Some(hook) = on_temp {
-                        hook(&direct_tmp, true);
-                    }
-                    _haze_enc_guard = Some(RemoveOnDrop(direct_tmp.clone()));
-                    let strip_args = build_haze_direct_strip_ffmpeg_args(&work_src, &direct_tmp);
-                    emit(PatchEvent::Log {
-                        level: "INFO",
-                        message: "Direct Patch: stripping NAL 6 SEI (lossless stream copy)..."
-                            .into(),
-                    });
-                    let mut stderr_tail = Vec::new();
-                    let code = run_ffmpeg_streaming(
-                        &ff.ffmpeg,
-                        &strip_args,
-                        |is_stdout, line| {
-                            if is_stdout {
-                                if let Some(frac) = parse_progress(line, before.duration_s) {
-                                    emit(PatchEvent::Progress((0.50 * frac).clamp(0.0, 0.50)));
-                                }
-                            } else {
-                                stderr_tail.push(line.to_string());
-                                if stderr_tail.len() > 15 {
-                                    stderr_tail.remove(0);
-                                }
-                                emit(PatchEvent::Log {
-                                    level: "DEBUG",
-                                    message: line.to_string(),
-                                });
-                            }
-                        },
-                        cancel,
-                        force,
-                    )?;
-                    if code != 0 {
-                        let tail = stderr_tail
-                            .last()
-                            .map(|l| format!(": {l}"))
-                            .unwrap_or_default();
-                        return Err(X1tError::FileOrPatch(format!(
-                            "ffmpeg direct SEI strip exited with code {code}{tail}"
-                        )));
-                    }
-                    if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
-                        return Err(X1tError::Cancelled);
-                    }
-                    work_src = direct_tmp;
-                    patch_base = 0.50;
-                    patch_span = 0.50;
-                } else {
-                    emit(PatchEvent::Log {
-                        level: "WARN",
-                        message: "Direct Patch: FFmpeg not configured; skipping lossless NAL 6 SEI strip."
-                            .into(),
-                    });
-                }
-                emit(PatchEvent::Log {
-                    level: "INFO",
-                    message: format!("Executing {}...", strategy.label),
-                });
-                build_haze(&work_src, &tmp, HAZE_TAG, cancel, |ev| match ev {
-                    ZilemEvent::Progress(frac) => {
-                        emit(PatchEvent::Progress(
-                            (patch_base + patch_span * frac).clamp(0.0, 1.0),
-                        ));
-                    }
-                    ZilemEvent::Log(msg) => emit(PatchEvent::Log {
-                        level: "DEBUG",
-                        message: msg.to_string(),
-                    }),
-                })?;
-            } else {
+            {
                 let ff = paths.ok_or_else(|| {
                     X1tError::FileOrPatch(format!(
                         "Strategy '{}' requires FFmpeg executable, but FFmpeg is not configured.",
@@ -1084,7 +1038,6 @@ where
                             on_temp,
                         )?;
                     }
-                    HazeMode::Direct => unreachable!("handled above"),
                 }
 
                 work_src = encoded_tmp;
@@ -1104,6 +1057,95 @@ where
                     }),
                 })?;
             }
+        } else if is_zilem_ultra {
+            let ff = paths.ok_or_else(|| {
+                X1tError::FileOrPatch(format!(
+                    "Strategy '{}' requires FFmpeg executable, but FFmpeg is not configured.",
+                    strategy.label
+                ))
+            })?;
+            let encoded_tmp = tmp.with_extension("zilem-ultra-enc.mp4");
+            let guard = TrackedTempFile::new(encoded_tmp, on_temp);
+            let encoded_path = guard.path().to_path_buf();
+            _zilem_ultra_enc_guard = Some(guard);
+
+            let mut work_req = req.clone();
+            work_req.src = work_src.clone();
+            let mut enc_args =
+                build_zilem_ultra_ffmpeg_args(&work_req, &work_before, &encoded_path)?;
+            if !extra_args.is_empty() {
+                let last = enc_args.pop();
+                enc_args.extend(extra_args.iter().cloned());
+                if let Some(l) = last {
+                    enc_args.push(l);
+                }
+            }
+            emit(PatchEvent::Log {
+                level: "INFO",
+                message: format!(
+                    "Encoding with {} (libx264 {ZILEM_ULTRA_PRESET}, CRF {ZILEM_ULTRA_CRF}, max {ZILEM_ULTRA_MAXRATE}, L4.0, bf=0)...",
+                    strategy.label
+                ),
+            });
+            let mut stderr_tail = Vec::new();
+            let code = run_ffmpeg_streaming(
+                &ff.ffmpeg,
+                &enc_args,
+                |is_stdout, line| {
+                    if is_stdout {
+                        if let Some(frac) = parse_progress(line, before.duration_s) {
+                            emit(PatchEvent::Progress((0.95 * frac).clamp(0.0, 0.95)));
+                        }
+                    } else {
+                        stderr_tail.push(line.to_string());
+                        if stderr_tail.len() > 15 {
+                            stderr_tail.remove(0);
+                        }
+                        emit(PatchEvent::Log {
+                            level: "DEBUG",
+                            message: line.to_string(),
+                        });
+                    }
+                },
+                cancel,
+                force,
+            )?;
+            if code != 0 {
+                let tail = stderr_tail
+                    .last()
+                    .map(|l| format!(": {l}"))
+                    .unwrap_or_default();
+                return Err(X1tError::FileOrPatch(format!(
+                    "ffmpeg zilem exited with code {code}{tail}"
+                )));
+            }
+            if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                return Err(X1tError::Cancelled);
+            }
+
+            work_src = encoded_path;
+            color_done = true;
+
+            emit(PatchEvent::Log {
+                level: "INFO",
+                message: "Applying Zilem ULTRA faststart 2-audio container...".into(),
+            });
+            build_zilem_ultra(
+                &work_src,
+                &tmp,
+                ZILEM_ULTRA_TRAILER,
+                true,
+                cancel,
+                |ev| match ev {
+                    ZilemEvent::Progress(frac) => {
+                        emit(PatchEvent::Progress((0.95 + 0.05 * frac).clamp(0.95, 1.0)));
+                    }
+                    ZilemEvent::Log(msg) => emit(PatchEvent::Log {
+                        level: "DEBUG",
+                        message: msg.to_string(),
+                    }),
+                },
+            )?;
         } else if is_zilem {
             emit(PatchEvent::Log {
                 level: "INFO",
@@ -1364,18 +1406,29 @@ where
                 verify_haze_output(&work_src, &tmp, HAZE_TAG)?;
                 emit(PatchEvent::Log {
                     level: "OK",
-                    message: "[VERIFY] Haze Zilem-V1 container fingerprint PASS".into(),
+                    message: "[VERIFY] Haze faststart 3-audio container fingerprint PASS".into(),
+                });
+            } else if is_zilem_ultra {
+                verify_zilem_ultra_output(&work_src, &tmp, ZILEM_ULTRA_TRAILER, true)?;
+                emit(PatchEvent::Log {
+                    level: "OK",
+                    message: "[VERIFY] Zilem ULTRA faststart 2-audio container fingerprint PASS"
+                        .into(),
                 });
             } else if is_zilem {
                 if is_zilem_tail {
                     verify_zilem_tail_output(&work_src, &tmp, zilem_tag, &zilem_trailer)?;
+                    emit(PatchEvent::Log {
+                        level: "OK",
+                        message: "[VERIFY] Zilem container fingerprint PASS".into(),
+                    });
                 } else {
                     verify_zilem_output(&work_src, &tmp, zilem_tag, &zilem_trailer)?;
+                    emit(PatchEvent::Log {
+                        level: "OK",
+                        message: "[VERIFY] Zilem container fingerprint PASS".into(),
+                    });
                 }
-                emit(PatchEvent::Log {
-                    level: "OK",
-                    message: "[VERIFY] Zilem container fingerprint PASS".into(),
-                });
             } else {
                 let is_x1t_bxd = strategy.name == "x1t-bxd";
                 if is_x1t_bxd {
@@ -1576,11 +1629,8 @@ where
     FEmit: FnMut(PatchEvent),
 {
     let strat = get_strategy(&req.strategy)?;
-    let is_zilem_direct =
-        strat.name == "zilem" || strat.name == "zilem-mobile" || strat.name == "zilem-v3";
-    let is_haze_direct = strat.name == "x1t-haze" && req.haze_mode == HazeMode::Direct;
-    let needs_staging_strategy =
-        is_zilem_direct || is_haze_direct || strat.name == "tiktok-ts-remux";
+    let is_zilem_direct = strat.name == "zilem-mobile" || strat.name == "zilem-v3";
+    let needs_staging_strategy = is_zilem_direct || strat.name == "tiktok-ts-remux";
     let any_fix = req.auto_fix_codec
         || req.auto_normalize_audio
         || req.auto_fix_vfr
@@ -1588,7 +1638,7 @@ where
         || req.auto_cap_resolution;
     // QuickTime .mov uses v1/v2 sound descriptions and `wave`-wrapped esds that Zilem
     // cannot read; remux to MP4 first so the audio sample entry is plain v0.
-    let remux_mp4 = (is_zilem_direct || is_haze_direct)
+    let remux_mp4 = is_zilem_direct
         && req
             .src
             .extension()

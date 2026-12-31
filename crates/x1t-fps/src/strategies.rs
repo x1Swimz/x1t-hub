@@ -16,7 +16,7 @@ pub fn resolve_strategy_alias(name: &str) -> &str {
     match name {
         "timescale" | "timescale+movie" => "ffmpeg-copy",
         "bxd-bypass" | "x1t-bypass" | "x1t-experimental" => "bxd-experimental",
-        "x1t-zilem" => "zilem",
+        "x1t-zilem" | "zilem-compact" => "zilem",
         "x1t-zilem-v3" => "zilem-v3",
         "x1t-zilem-mobile" => "zilem-mobile",
         "haze" => "x1t-haze",
@@ -34,7 +34,7 @@ pub fn get_strategy(name: &str) -> Result<StrategySpec> {
         "zilem" => Ok(StrategySpec {
             name: "zilem",
             label: "X1T Zilem",
-            direct: true,
+            direct: false,
             force_1080: false,
         }),
         "zilem-v3" => Ok(StrategySpec {
@@ -192,9 +192,9 @@ pub fn build_haze_nvenc_ffmpeg_args(
         "-b:v".into(),
         HAZE_VIDEO_BITRATE.into(),
         "-maxrate".into(),
-        "26700k".into(),
+        HAZE_VIDEO_MAXRATE.into(),
         "-bufsize".into(),
-        "33234k".into(),
+        HAZE_VIDEO_BUFSIZE.into(),
         "-spatial-aq".into(),
         "1".into(),
         "-temporal-aq".into(),
@@ -208,7 +208,7 @@ pub fn build_haze_nvenc_ffmpeg_args(
         "-pix_fmt".into(),
         "yuv420p".into(),
         "-g".into(),
-        "250".into(),
+        HAZE_VIDEO_GOP.into(),
         "-bf".into(),
         "3".into(),
         "-r".into(),
@@ -252,7 +252,11 @@ pub fn build_haze_nvenc_ffmpeg_args(
     Ok(args)
 }
 
-pub const HAZE_VIDEO_BITRATE: &str = "16617k";
+pub const HAZE_VIDEO_BITRATE: &str = "8500k";
+pub const HAZE_VIDEO_MAXRATE: &str = "12000k";
+pub const HAZE_VIDEO_BUFSIZE: &str = "17000k";
+pub const HAZE_VIDEO_GOP: &str = "120";
+pub const HAZE_VIDEO_KEYINT_MIN: &str = "12";
 
 /// Lossless stream copy stripping H.264 NAL unit type 6 (SEI) for `HazeMode::Direct`.
 pub fn build_haze_direct_strip_ffmpeg_args(src: &Path, out: &Path) -> Vec<String> {
@@ -324,6 +328,10 @@ pub fn build_haze_pass_ffmpeg_args(
         "faster".into(),
         "-b:v".into(),
         HAZE_VIDEO_BITRATE.into(),
+        "-maxrate".into(),
+        HAZE_VIDEO_MAXRATE.into(),
+        "-bufsize".into(),
+        HAZE_VIDEO_BUFSIZE.into(),
         "-pass".into(),
         pass.to_string(),
         "-passlogfile".into(),
@@ -335,9 +343,9 @@ pub fn build_haze_pass_ffmpeg_args(
         "-level:v".into(),
         "4.2".into(),
         "-g".into(),
-        "250".into(),
+        HAZE_VIDEO_GOP.into(),
         "-keyint_min".into(),
-        "25".into(),
+        HAZE_VIDEO_KEYINT_MIN.into(),
         "-sc_threshold".into(),
         "40".into(),
         "-bf".into(),
@@ -393,6 +401,119 @@ pub fn build_haze_pass_ffmpeg_args(
     Ok(args)
 }
 
+pub const ZILEM_ULTRA_PRESET: &str = "slow";
+pub const ZILEM_ULTRA_CRF: &str = "22";
+pub const ZILEM_ULTRA_MAXRATE: &str = "2850k";
+pub const ZILEM_ULTRA_BUFSIZE: &str = "5700k";
+pub const ZILEM_ULTRA_GOP: &str = "120";
+pub const ZILEM_ULTRA_KEYINT_MIN: &str = "10";
+pub const ZILEM_ULTRA_X264_PARAMS: &str = "aq-mode=2:aq-strength=0.8";
+pub const ZILEM_ULTRA_VF: &str =
+    "scale=trunc(iw/2)*2:trunc(ih/2)*2:in_range=auto:out_range=tv:out_color_matrix=bt709,setsar=1";
+pub const ZILEM_ULTRA_AUDIO_FALLBACK_BITRATE: &str = "192k";
+
+/// Stage-1 FFmpeg arguments for `zilem` (Zilem ULTRA: High@L4.0, bf=0, CRF 22, constrained VBV,
+/// audio stream copy for AAC-LC 48 kHz stereo or AAC 192k fallback).
+pub fn build_zilem_ultra_ffmpeg_args(
+    req: &PatchRequest,
+    info: &VideoInfo,
+    out: &Path,
+) -> Result<Vec<String>> {
+    let src_s = req.src.to_string_lossy().into_owned();
+    let out_s = out.to_string_lossy().into_owned();
+    let mut args = vec![
+        "-hide_banner".into(),
+        "-nostats".into(),
+        "-y".into(),
+        "-i".into(),
+        src_s,
+        "-map".into(),
+        "0:v:0".into(),
+        "-map".into(),
+        "0:a:0?".into(),
+        "-c:v".into(),
+        "libx264".into(),
+        "-preset".into(),
+        ZILEM_ULTRA_PRESET.into(),
+        "-crf".into(),
+        ZILEM_ULTRA_CRF.into(),
+        "-maxrate".into(),
+        ZILEM_ULTRA_MAXRATE.into(),
+        "-bufsize".into(),
+        ZILEM_ULTRA_BUFSIZE.into(),
+        "-pix_fmt".into(),
+        "yuv420p".into(),
+        "-profile:v".into(),
+        "high".into(),
+        "-level:v".into(),
+        "4.0".into(),
+        "-g".into(),
+        ZILEM_ULTRA_GOP.into(),
+        "-keyint_min".into(),
+        ZILEM_ULTRA_KEYINT_MIN.into(),
+        "-bf".into(),
+        "0".into(),
+        "-refs".into(),
+        "3".into(),
+        "-x264-params".into(),
+        ZILEM_ULTRA_X264_PARAMS.into(),
+        "-bsf:v".into(),
+        "filter_units=remove_types=6".into(),
+    ];
+    let src_fps = info.fps();
+    if src_fps <= 0.0 || (src_fps - 60.0).abs() <= 0.5 {
+        args.extend(["-r".into(), "60".into()]);
+    }
+    args.extend([
+        "-fps_mode".into(),
+        "cfr".into(),
+        "-vf".into(),
+        ZILEM_ULTRA_VF.into(),
+        "-color_primaries".into(),
+        "bt709".into(),
+        "-color_trc".into(),
+        "bt709".into(),
+        "-colorspace".into(),
+        "bt709".into(),
+        "-color_range".into(),
+        "tv".into(),
+    ]);
+    if info.has_audio {
+        let can_copy_audio = info
+            .audio_codec
+            .as_deref()
+            .is_some_and(|c| c.eq_ignore_ascii_case("aac"))
+            && info.audio_sample_rate == Some(48_000)
+            && info.audio_channels == Some(2);
+        if can_copy_audio {
+            args.extend(["-c:a".into(), "copy".into()]);
+        } else {
+            args.extend([
+                "-c:a".into(),
+                "aac".into(),
+                "-b:a".into(),
+                ZILEM_ULTRA_AUDIO_FALLBACK_BITRATE.into(),
+                "-ar".into(),
+                "48000".into(),
+                "-ac".into(),
+                "2".into(),
+            ]);
+        }
+    } else {
+        args.push("-an".into());
+    }
+    args.extend([
+        "-movflags".into(),
+        "+faststart".into(),
+        "-progress".into(),
+        "pipe:1".into(),
+        "-f".into(),
+        "mp4".into(),
+        out_s,
+    ]);
+    Ok(args)
+}
+
 pub fn build_ffmpeg_args(
     strategy: StrategySpec,
     req: &PatchRequest,
@@ -406,73 +527,7 @@ pub fn build_ffmpeg_args(
         "x1t-haze" => Err(X1tError::FileOrPatch(
             "Strategy 'x1t-haze' uses 2-pass encoding; call build_haze_pass_ffmpeg_args.".into(),
         )),
-        "zilem" => {
-            let mut args = vec![
-                "-hide_banner".into(),
-                "-nostats".into(),
-                "-y".into(),
-                "-i".into(),
-                src_s,
-                "-map".into(),
-                "0:v:0".into(),
-                "-map".into(),
-                "0:a:0?".into(),
-                "-c:v".into(),
-                "libx264".into(),
-                "-preset".into(),
-                "fast".into(),
-                "-crf".into(),
-                "18".into(),
-                "-profile:v".into(),
-                "high".into(),
-                "-level:v".into(),
-                "4.2".into(),
-                "-pix_fmt".into(),
-                "yuv420p".into(),
-                "-g".into(),
-                "250".into(),
-                "-bf".into(),
-                "3".into(),
-                "-r".into(),
-                "60".into(),
-                "-fps_mode".into(),
-                "cfr".into(),
-                "-color_primaries".into(),
-                "bt709".into(),
-                "-color_trc".into(),
-                "bt709".into(),
-                "-colorspace".into(),
-                "bt709".into(),
-                "-color_range".into(),
-                "tv".into(),
-            ];
-            if info.has_audio {
-                args.extend([
-                    "-c:a".into(),
-                    "aac".into(),
-                    "-b:a".into(),
-                    "196k".into(),
-                    "-ar".into(),
-                    "48000".into(),
-                    "-ac".into(),
-                    "2".into(),
-                    "-af".into(),
-                    "loudnorm=I=-14:TP=-1.4:LRA=10".into(),
-                ]);
-            } else {
-                args.push("-an".into());
-            }
-            args.extend([
-                "-movflags".into(),
-                "+faststart".into(),
-                "-progress".into(),
-                "pipe:1".into(),
-                "-f".into(),
-                "mp4".into(),
-                out_s,
-            ]);
-            Ok(args)
-        }
+        "zilem" => build_zilem_ultra_ffmpeg_args(req, info, out),
         "ffmpeg-copy" => Ok(vec![
             "-hide_banner".into(),
             "-nostats".into(),

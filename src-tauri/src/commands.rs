@@ -1253,7 +1253,7 @@ mod tests {
         let history_path = dir.join("job_history.json");
 
         let initial = fps_get_settings_in_process(Some(&settings_path)).expect("get settings");
-        assert_eq!(initial["strategy"], "x1t-haze");
+        assert_eq!(initial["strategy"], "zilem");
 
         let updated = fps_set_settings_in_process(
             json!({ "strategy": "bxd-clean", "bitrate_target_mbps": 18 }),

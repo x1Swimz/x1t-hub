@@ -160,7 +160,7 @@ pub fn build_patch_request_from_settings(
         ),
     };
     let strategy = if settings.strategy.trim().is_empty() {
-        "x1t-haze"
+        "zilem"
     } else {
         settings.strategy.trim()
     };
@@ -381,19 +381,17 @@ pub fn is_supported_video(path: &Path) -> bool {
         })
 }
 
-fn normalize_watch_key(path: &Path) -> String {
-    let resolved = std::fs::canonicalize(path)
-        .map(|p| shell_path(&p))
-        .unwrap_or_else(|_| {
-            if path.is_absolute() {
-                path.to_path_buf()
-            } else {
-                std::env::current_dir()
-                    .map(|cwd| cwd.join(path))
-                    .unwrap_or_else(|_| path.to_path_buf())
-            }
-        });
-    resolved.to_string_lossy().to_ascii_lowercase()
+pub(crate) fn normalize_watch_key(path: &Path) -> String {
+    let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| {
+        if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            std::env::current_dir()
+                .map(|cwd| cwd.join(path))
+                .unwrap_or_else(|_| path.to_path_buf())
+        }
+    });
+    shell_path(&resolved).to_string_lossy().to_ascii_lowercase()
 }
 
 fn strip_dup_suffix(stem: &str) -> &str {
@@ -1370,12 +1368,7 @@ mod tests {
                 .haze_mode,
             HazeMode::Cpu2Pass
         );
-        assert_eq!(
-            build_patch_request(&make_spec(Some("direct")), &settings)
-                .expect("direct haze mode")
-                .haze_mode,
-            HazeMode::Direct
-        );
+        assert!(build_patch_request(&make_spec(Some("direct")), &settings).is_err());
         assert_eq!(
             build_patch_request(&make_spec(Some("nvenc")), &settings)
                 .expect("nvenc haze mode")

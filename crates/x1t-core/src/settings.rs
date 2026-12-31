@@ -126,7 +126,7 @@ impl Default for FpsSettings {
             output_dir: String::new(),
             last_preset: "60 FPS".into(),
             custom_timescale: 90000,
-            strategy: "x1t-haze".into(),
+            strategy: "zilem".into(),
             appearance: "dark".into(),
             overwrite: false,
             auto_rename: true,
@@ -231,6 +231,7 @@ pub fn migrate_strategy_name(name: &str) -> (String, Option<String>) {
         "zilem" | "zilem-v3" | "zilem-mobile" | "x1t-haze" | "x1t-bxd" | "bxd-pc"
         | "bxd-mobile" | "bxd-hybrid" | "bxd-clean" | "tiktok-ts" | "tiktok-ts-1080"
         | "tiktok-ts-remux" => (name.to_string(), None),
+        "zilem-compact" => ("zilem".to_string(), None),
         "haze" => ("x1t-haze".to_string(), None),
         "x1t-zilem" | "x1t-zilem-v3" | "x1t-zilem-mobile" => {
             (name.strip_prefix("x1t-").unwrap_or(name).to_string(), None)
@@ -244,7 +245,7 @@ pub fn migrate_strategy_name(name: &str) -> (String, Option<String>) {
         "direct-atom" | "v4-forensic" | "ffmpeg-copy" | "timescale" | "timescale+movie" => {
             ("bxd-clean".to_string(), Some(name.to_string()))
         }
-        _ => ("x1t-haze".to_string(), Some(name.to_string())),
+        _ => ("zilem".to_string(), Some(name.to_string())),
     }
 }
 

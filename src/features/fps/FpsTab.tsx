@@ -39,7 +39,6 @@ type StrategyId =
   | "bxd-pc"
   | "bxd-hybrid"
   | "bxd-clean"
-  | "x1t-bxd"
   | "bxd-experimental"
   | "v4-forensic"
   | "direct-atom"
@@ -124,22 +123,16 @@ interface TikTokStudioResult {
 
 const PRIMARY_STRATEGIES: Array<{ id: StrategyId; label: string; descEn: string; descTh: string }> = [
   {
-    id: "x1t-haze",
-    label: "X1T Haze",
-    descEn: "2-pass x264 16.6 Mbps (16617k), 60fps, clean AAC 164k",
-    descTh: "2-pass x264 16.6 Mbps (16617k), 60fps, เสียง AAC 164k (ค่าเริ่มต้น)",
-  },
-  {
     id: "zilem",
     label: "X1T Zilem",
-    descEn: "Single-audio Zilem container (no re-encode)",
-    descTh: "คอนเทนเนอร์ Zilem ไม่เข้ารหัสใหม่",
+    descEn: "Zilem ULTRA (libx264 L4.0, bf=0, max 2.85M, audio copy · Main)",
+    descTh: "Zilem ULTRA (libx264 L4.0, bf=0, max 2.85M, ก๊อปเสียง · ค่าเริ่มต้น)",
   },
   {
-    id: "x1t-bxd",
-    label: "X1T BXD",
-    descEn: "Dual-audio non-faststart container",
-    descTh: "คอนเทนเนอร์ BXD เสียงคู่ (ไม่เข้ารหัสใหม่)",
+    id: "x1t-haze",
+    label: "X1T Haze",
+    descEn: "2-pass x264 8.5 Mbps (max 12M), GOP 120, 60fps, AAC 164k",
+    descTh: "2-pass x264 8.5 Mbps (max 12M), GOP 120, 60fps, เสียง AAC 164k",
   },
 ];
 
@@ -307,9 +300,8 @@ export function FpsTab({ lang, active = true }: { lang: Lang; active?: boolean }
   const t = COPY[lang];
   const activeRef = useRef(active);
   activeRef.current = active;
-  const [strategy, setStrategy] = useState<StrategyId>("x1t-haze");
+  const [strategy, setStrategy] = useState<StrategyId>("zilem");
   const [hazeMode, setHazeMode] = useState<HazeMode>("cpu-2pass");
-  const [lastHazeEncoder, setLastHazeEncoder] = useState<"nvenc" | "cpu-2pass">("cpu-2pass");
   const [showAllStrategies, setShowAllStrategies] = useState(false);
   const [fpsMode, setFpsMode] = useState<"60" | "120" | "custom">("60");
   const [customTimescale, setCustomTimescale] = useState(90000);
@@ -847,37 +839,28 @@ export function FpsTab({ lang, active = true }: { lang: Lang; active?: boolean }
   const pendingTargets = items.filter((i) => i.status === "queued" || i.status === "error");
   const latestDoneOutput =
     [...items].reverse().find((i) => i.status === "done" && Boolean(i.output))?.output ?? null;
-  const isHazeDirect = strategy === "x1t-haze" && hazeMode === "direct";
   const requiresH264 =
-    strategy === "zilem" ||
     strategy === "zilem-mobile" ||
     strategy === "zilem-v3" ||
-    strategy === "tiktok-ts-remux" ||
-    isHazeDirect;
+    strategy === "tiktok-ts-remux";
   const hazeCardDesc =
-    hazeMode === "direct"
+    hazeMode === "nvenc"
       ? lang === "th"
-        ? "แพตช์คอนเทนเนอร์ตรง (ไม่เข้ารหัสใหม่) · ต้องเป็น H.264 + เสียง"
-        : "Direct container patch (no re-encode) · requires H.264 + audio"
-      : hazeMode === "nvenc"
-        ? lang === "th"
-          ? "GPU NVENC 16.6 Mbps (16617k), 60fps, AAC 164k · fallback CPU"
-          : "GPU NVENC 16.6 Mbps (16617k), 60fps, AAC 164k · CPU fallback"
-        : lang === "th"
-          ? "2-pass x264 16.6 Mbps (16617k), 60fps, เสียง AAC 164k (ค่าเริ่มต้น)"
-          : "2-pass x264 16.6 Mbps (16617k), 60fps, clean AAC 164k";
+        ? "GPU NVENC 8.5 Mbps (max 12M), GOP 120, 60fps, AAC 164k · fallback CPU"
+        : "GPU NVENC 8.5 Mbps (max 12M), GOP 120, 60fps, AAC 164k · CPU fallback"
+      : lang === "th"
+        ? "2-pass x264 8.5 Mbps (max 12M), GOP 120, 60fps, เสียง AAC 164k"
+        : "2-pass x264 8.5 Mbps (max 12M), GOP 120, 60fps, clean AAC 164k";
   const containerModeText =
-    strategy === "x1t-haze"
-      ? hazeMode === "direct"
-        ? lang === "th"
-          ? "Direct · ไม่เข้ารหัสใหม่"
-          : "Direct · no re-encode"
-        : hazeMode === "nvenc"
-          ? "GPU NVENC · 16.6M"
-          : "CPU x264 2-pass · 16.6M"
-      : requiresH264
-        ? "H.264 required"
-        : "Smart patch";
+    strategy === "zilem"
+      ? "Zilem ULTRA · L4.0 bf=0"
+      : strategy === "x1t-haze"
+        ? hazeMode === "nvenc"
+          ? "GPU NVENC · 8.5M/12M"
+          : "CPU x264 2-pass · 8.5M/12M"
+        : requiresH264
+          ? "H.264 required"
+          : "Smart patch";
   const preflightCount = [
     fixCodec,
     normalizeAudio,
@@ -1016,115 +999,42 @@ export function FpsTab({ lang, active = true }: { lang: Lang; active?: boolean }
                   {lang === "th" ? "โหมด X1T Haze" : "X1T Haze Mode"}
                 </span>
                 <span className="rounded-[5px] bg-[var(--raised)] px-1.5 py-0.5 font-mono text-[10px] font-medium tabular-nums text-[var(--muted)]">
-                  {hazeMode === "direct" ? "direct" : hazeMode === "nvenc" ? "nvenc · 16617k" : "cpu-2pass · 16617k"}
+                  {hazeMode === "nvenc" ? "nvenc · 8500k/12M" : "cpu-2pass · 8500k/12M"}
                 </span>
               </div>
-
-              <div className="space-y-3">
-                <div>
-                  <div className="mb-1.5 text-[11px] font-medium text-[var(--muted)]">
-                    {lang === "th" ? "โหมดการเข้ารหัส" : "Encoding mode"}
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  disabled={running}
+                  onClick={() => setHazeMode("nvenc")}
+                  className={`x1t-card-interactive x1t-press rounded-[10px] border px-3 py-2 text-left transition-[border-color,background-color,color] duration-150 ease-[var(--ease-out)] ${
+                    hazeMode === "nvenc"
+                      ? "border-[#E5384F]/55 bg-[rgba(229,56,79,0.14)] text-[var(--text)]"
+                      : "border-[var(--border)] bg-[var(--raised)] text-[var(--text2)] hover:border-[var(--border-strong)]"
+                  }`}
+                >
+                  <div className="text-xs font-semibold">GPU (NVENC)</div>
+                  <div className="mt-0.5 text-[10px] leading-snug text-[var(--muted)]">
+                    {lang === "th"
+                      ? "เร็ว · fallback CPU อัตโนมัติ"
+                      : "Fast · auto CPU fallback"}
                   </div>
-                  <div className="grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      disabled={running}
-                      onClick={() => setHazeMode("direct")}
-                      className={`x1t-card-interactive x1t-press rounded-[10px] border px-3 py-2 text-left transition-[border-color,background-color,color] duration-150 ease-[var(--ease-out)] ${
-                        hazeMode === "direct"
-                          ? "border-[#E5384F]/55 bg-[rgba(229,56,79,0.14)] text-[var(--text)]"
-                          : "border-[var(--border)] bg-[var(--raised)] text-[var(--text2)] hover:border-[var(--border-strong)]"
-                      }`}
-                    >
-                      <div className="text-xs font-semibold">
-                        {lang === "th" ? "Direct (ไม่เข้ารหัสใหม่)" : "Direct (No re-encode)"}
-                      </div>
-                      <div className="mt-0.5 text-[10px] leading-snug text-[var(--muted)]">
-                        {lang === "th"
-                          ? "แพตช์คอนเทนเนอร์เร็วสุด คงคุณภาพต้นฉบับ"
-                          : "Fastest container patch, source quality"}
-                      </div>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={running}
-                      onClick={() => setHazeMode(lastHazeEncoder)}
-                      className={`x1t-card-interactive x1t-press rounded-[10px] border px-3 py-2 text-left transition-[border-color,background-color,color] duration-150 ease-[var(--ease-out)] ${
-                        hazeMode !== "direct"
-                          ? "border-[#E5384F]/55 bg-[rgba(229,56,79,0.14)] text-[var(--text)]"
-                          : "border-[var(--border)] bg-[var(--raised)] text-[var(--text2)] hover:border-[var(--border-strong)]"
-                      }`}
-                    >
-                      <div className="text-xs font-semibold tabular-nums">
-                        {lang === "th" ? "Re-encode (16.6 Mbps)" : "Re-encode (16.6 Mbps)"}
-                      </div>
-                      <div className="mt-0.5 text-[10px] leading-snug tabular-nums text-[var(--muted)]">
-                        {lang === "th"
-                          ? "เข้ารหัสใหม่ตามสูตร Haze (16617k, 60fps, AAC 164k)"
-                          : "Haze spec (16617k, 60fps, AAC 164k)"}
-                      </div>
-                    </button>
+                </button>
+                <button
+                  type="button"
+                  disabled={running}
+                  onClick={() => setHazeMode("cpu-2pass")}
+                  className={`x1t-card-interactive x1t-press rounded-[10px] border px-3 py-2 text-left transition-[border-color,background-color,color] duration-150 ease-[var(--ease-out)] ${
+                    hazeMode === "cpu-2pass"
+                      ? "border-[#E5384F]/55 bg-[rgba(229,56,79,0.14)] text-[var(--text)]"
+                      : "border-[var(--border)] bg-[var(--raised)] text-[var(--text2)] hover:border-[var(--border-strong)]"
+                  }`}
+                >
+                  <div className="text-xs font-semibold">CPU (x264 2-pass)</div>
+                  <div className="mt-0.5 text-[10px] leading-snug text-[var(--muted)]">
+                    {lang === "th" ? "ตรงสูตร 2 รอบ" : "Exact 2-pass formula"}
                   </div>
-                </div>
-
-                <div className={isHazeDirect ? "opacity-50" : undefined}>
-                  <div className="mb-1.5 flex items-center justify-between gap-2">
-                    <span className="text-[11px] font-medium text-[var(--muted)]">
-                      {lang === "th" ? "ตัวประมวลผล" : "Processor"}
-                    </span>
-                    {isHazeDirect && (
-                      <span className="text-[10px] text-[var(--muted)]">
-                        {lang === "th"
-                          ? "ข้ามการเข้ารหัสในโหมด Direct"
-                          : "Skipped in Direct mode"}
-                      </span>
-                    )}
-                  </div>
-                  <div className="grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      disabled={running || isHazeDirect}
-                      onClick={() => {
-                        setLastHazeEncoder("nvenc");
-                        setHazeMode("nvenc");
-                      }}
-                      className={`rounded-[10px] border px-3 py-2 text-left transition-[border-color,background-color,color] duration-150 ease-[var(--ease-out)] ${
-                        isHazeDirect ? "cursor-not-allowed " : "x1t-card-interactive x1t-press "
-                      }${
-                        lastHazeEncoder === "nvenc"
-                          ? "border-[#E5384F]/55 bg-[rgba(229,56,79,0.14)] text-[var(--text)]"
-                          : "border-[var(--border)] bg-[var(--raised)] text-[var(--text2)] hover:border-[var(--border-strong)]"
-                      }`}
-                    >
-                      <div className="text-xs font-semibold">GPU (NVENC)</div>
-                      <div className="mt-0.5 text-[10px] leading-snug text-[var(--muted)]">
-                        {lang === "th"
-                          ? "เร็ว · fallback CPU อัตโนมัติ"
-                          : "Fast · auto CPU fallback"}
-                      </div>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={running || isHazeDirect}
-                      onClick={() => {
-                        setLastHazeEncoder("cpu-2pass");
-                        setHazeMode("cpu-2pass");
-                      }}
-                      className={`rounded-[10px] border px-3 py-2 text-left transition-[border-color,background-color,color] duration-150 ease-[var(--ease-out)] ${
-                        isHazeDirect ? "cursor-not-allowed " : "x1t-card-interactive x1t-press "
-                      }${
-                        lastHazeEncoder === "cpu-2pass"
-                          ? "border-[#E5384F]/55 bg-[rgba(229,56,79,0.14)] text-[var(--text)]"
-                          : "border-[var(--border)] bg-[var(--raised)] text-[var(--text2)] hover:border-[var(--border-strong)]"
-                      }`}
-                    >
-                      <div className="text-xs font-semibold">CPU (x264 2-pass)</div>
-                      <div className="mt-0.5 text-[10px] leading-snug text-[var(--muted)]">
-                        {lang === "th" ? "ตรงสูตร 2 รอบ" : "Exact 2-pass formula"}
-                      </div>
-                    </button>
-                  </div>
-                </div>
+                </button>
               </div>
             </section>
           )}
@@ -1565,9 +1475,7 @@ export function FpsTab({ lang, active = true }: { lang: Lang; active?: boolean }
                   const name = item.path.split(/[/\\]/).pop() || item.path;
                   const unsupportedCodec =
                     item.probe &&
-                    (isHazeDirect
-                      ? item.probe.codec.toLowerCase() !== "h264"
-                      : !["h264", "hevc", "h265", "av1"].includes(item.probe.codec.toLowerCase()));
+                    !["h264", "hevc", "h265", "av1"].includes(item.probe.codec.toLowerCase());
                   return (
                     <li
                       key={item.path}
@@ -1614,15 +1522,9 @@ export function FpsTab({ lang, active = true }: { lang: Lang; active?: boolean }
                               <span>ts {item.probe.timescale}</span>
                               <span>{item.probe.audio_codec || "no audio"}</span>
                               {unsupportedCodec && requiresH264 && (
-                                <span className={`inline-flex items-center gap-1 ${!isHazeDirect && fixCodec ? "text-amber-300" : "text-[var(--danger)]"}`}>
+                                <span className={`inline-flex items-center gap-1 ${fixCodec ? "text-amber-300" : "text-[var(--danger)]"}`}>
                                   <AlertTriangle className="h-3 w-3" />
-                                  {isHazeDirect
-                                    ? lang === "th"
-                                      ? "Direct ต้องใช้ H.264 (สลับเป็น Re-encode)"
-                                      : "Direct requires H.264 (switch to Re-encode)"
-                                    : fixCodec
-                                      ? t.av1Notice
-                                      : t.av1Warn}
+                                  {fixCodec ? t.av1Notice : t.av1Warn}
                                 </span>
                               )}
                             </div>
